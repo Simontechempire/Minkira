@@ -4,7 +4,9 @@ const express = require("express");
 const path = require("path");
 const fs = require("fs-extra");
 const config = require("./config");
-const anti = require("./Commands/anti.js").attachAnti(sock);
+// FIX 1: Don't call attachAnti(sock) here - sock doesn't exist yet
+let anti = null;
+try { anti = require("./commands/anti.js"); } catch(e) { console.log("anti.js not found, skipping"); }
 const { handleCommand } = require("./commands");
 
 const { setBotProfile, followChannel } = require("./function");
@@ -32,9 +34,16 @@ function isMainOwner(sender) {
   return list.some(n => cleanNum(n) === num);
 }
 
-function isSessionOwner(sender, sessionId) {
+// FIX 2: Owner comes from saved owner.json, not just sessionId
+function isSessionOwner(sender, sessionId, sock) {
   if (isMainOwner(sender)) return true;
+  if (sock && sock._sessionOwner) return cleanNum(sender) === cleanNum(sock._sessionOwner);
   return cleanNum(sender) === cleanNum(sessionId);
+}
+
+function isSudo(sender, sock) {
+  if (!sock || !sock._sessionSudo) return false;
+  return sock._sessionSudo.some(n => cleanNum(n) === cleanNum(sender));
 }
 
 function getSessionMode(sessionId) {
@@ -44,7 +53,7 @@ function setSessionMode(sessionId, mode) {
   sessionModes.set(String(sessionId), mode);
 }
 // Export for commands.js to use for .self / .public / .ban
-module.exports._minkira = { getSessionMode, setSessionMode, isMainOwner, isSessionOwner, bannedUsers };
+module.exports._minkira = { getSessionMode, setSessionMode, isMainOwner, isSessionOwner, isSudo, bannedUsers };
 // ===== END FIX =====
 
 async function startSession(sessionId = "main") {
@@ -60,6 +69,24 @@ async function startSession(sessionId = "main") {
     const sessionPath = path.join(config.sessionDir, sessionId);
     await fs.ensureDir(sessionPath);
 
+    // FIX 2: Load / Save owner per session - David stays David, Mji stays Mji
+    const ownerFile = path.join(sessionPath, "owner.json");
+    let sessionOwner = cleanNum(sessionId);
+    let sessionSudo = [];
+    let sessionModeSaved = null;
+    if (await fs.pathExists(ownerFile)) {
+      try {
+        const saved = await fs.readJson(ownerFile);
+        sessionOwner = saved.owner || sessionOwner;
+        sessionSudo = saved.sudo || [];
+        sessionModeSaved = saved.mode || null;
+      } catch {}
+    } else {
+      // First pairing - pairer IS the owner
+      await fs.writeJson(ownerFile, { owner: sessionOwner, sudo: [], mode: config.mode || "public", pairedAt: Date.now() });
+    }
+    if (sessionModeSaved) sessionModes.set(String(sessionId), sessionModeSaved);
+
     const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
     const { version } = await fetchLatestBaileysVersion();
 
@@ -73,6 +100,15 @@ async function startSession(sessionId = "main") {
       syncFullHistory: false,
       generateHighQualityLinkPreview: true
     });
+
+    // Attach owner + sudo + ownerFile to sock so commands can use it
+    sock._sessionOwner = sessionOwner;
+    sock._sessionSudo = sessionSudo;
+    sock._ownerFile = ownerFile;
+    sock._sessionId = sessionId;
+
+    // FIX 1: attach anti AFTER sock exists
+    if (anti && anti.attachAnti) { try { anti.attachAnti(sock); } catch(e) { console.log("attachAnti error:", e.message); } }
 
     sock.ev.on("creds.update", saveCreds);
 
@@ -95,11 +131,13 @@ async function startSession(sessionId = "main") {
         const code = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = code !== DisconnectReason.loggedOut;
 
-        console.log(`❌ [${sessionId}] Closed. Reconnect:`, shouldReconnect);
-        sessions.delete(sessionId);
+        console.log(`❌ [${sessionId}] Closed. Code:${code} Reconnect:`, shouldReconnect);
+        // FIX 4: Only delete THIS sock, never another session
+        if (sessions.get(sessionId) === sock) sessions.delete(sessionId);
+        startingSet.delete(sessionId);
 
         if (shouldReconnect) {
-          setTimeout(() => startSession(sessionId), 3000);
+          setTimeout(() => { if (!sessions.has(sessionId)) startSession(sessionId); }, 3000);
         }
       }
     });
@@ -135,9 +173,15 @@ async function startSession(sessionId = "main") {
 
       // .self / .public - only Session Owner or Main Owner, only affects THIS session
       if (cmd === ".self" || cmd === ".public" || cmd === ".mode self" || cmd === ".mode public") {
-        if (!isSessionOwner(sender, sessionId)) return;
+        if (!isSessionOwner(sender, sessionId, sock)) return;
         const mode = cmd.includes("self") ? "self" : "public";
         setSessionMode(sessionId, mode);
+        // Save mode to owner.json so it survives restart
+        try {
+          const cur = await fs.readJson(ownerFile).catch(() => ({ owner: sessionOwner, sudo: sessionSudo }));
+          cur.mode = mode;
+          await fs.writeJson(ownerFile, cur);
+        } catch {}
         await sock.sendMessage(msg.key.remoteJid, { text: `✅ [${sessionId}] Mode set to ${mode}. This does NOT affect other sessions.` });
         return;
       }
@@ -161,7 +205,15 @@ async function startSession(sessionId = "main") {
       }
 
       // 3. If THIS session is in self mode, only Session Owner / Main Owner can use it
-      if (getSessionMode(sessionId) === "self" && !isSessionOwner(sender, sessionId)) return;
+      if (getSessionMode(sessionId) === "self" && !isSessionOwner(sender, sessionId, sock)) return;
+
+      // FIX 3: PRIVATE LOCK - In private, only Owner + Sudo, NO public
+      // Bot should respond to person who paired it, to respond to another person
+      // In group it stays public/self as above. In private it is locked.
+      if (!isGroup) {
+        const allowedPrivate = isSessionOwner(sender, sessionId, sock) || isSudo(sender, sock) || isMainOwner(sender);
+        if (!allowedPrivate) return;
+      }
       // ===== END FIX =====
 
       await handleCommand(sock, msg, text, sessionId);
@@ -188,7 +240,11 @@ app.post("/pair", async (req, res) => {
 
     const sessionId = number;
 
+    // FIX 4: If already registered, don't create another sock - don't kick other sessions
     let sock = sessions.get(sessionId);
+    if (sock && sock.authState?.creds?.registered) {
+      return res.json({ success: true, message: "Already registered", sessionId });
+    }
     if (!sock) {
       sock = await startSession(sessionId);
     }
