@@ -7,6 +7,7 @@ const config = require("./config");
 let anti = null;
 try { anti = require("./Commands/anti.js"); } catch(e) { try { anti = require("./commands/anti.js"); } catch(e2) { console.log("anti.js not found, skipping"); } }
 try { require("./Commands/recovery.fixed.js").attachRecovery(sock); } catch(e) {}
+try { require("./Commands/antigcstatus.js").attachAntiGcStatus(sock); } catch(e) { console.log("antigcstatus attach failed:", e.message); }
 const { handleCommand } = require("./Commands");
 
 const { setBotProfile, followChannel } = require("./function");
