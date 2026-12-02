@@ -3,183 +3,305 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MINKIRA × YUE YING — Pairing</title>
+<title>MINKIRA - Pairing</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
   *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:'Space Grotesk',system-ui,sans-serif;min-height:100vh;background:#030304;color:#fff;display:flex;align-items:center;justify-content:center;padding:20px;overflow:hidden;position:relative}
+  body{
+    font-family:'Space Grotesk',system-ui,sans-serif;
+    min-height:100vh;background:#06060B;color:#fff;
+    display:flex;align-items:center;justify-content:center;
+    padding:20px;overflow:hidden;position:relative;
+  }
 
-  /* ===== MINKIRA APP LOADER - CIRCLE 1 TO 100 ===== */
-  #loader{position:fixed;inset:0;z-index:100;background:radial-gradient(600px 600px at 50% 30%,#0a2e1e 0%,#030304 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;transition:opacity .6s,visibility .6s}
-  #loader.done{opacity:0;visibility:hidden}
-  .loader-ring{position:relative;width:210px;height:210px}
-  .loader-ring svg{width:100%;height:100%;transform:rotate(-90deg)}
-  .loader-ring .bg{fill:none;stroke:rgba(255,255,255,.08);stroke-width:10}
-  .loader-ring .fg{fill:none;stroke:url(#grad);stroke-width:10;stroke-linecap:round;stroke-dasharray:565;stroke-dashoffset:565;filter:drop-shadow(0 0 12px rgba(0,255,136,.8));transition:stroke-dashoffset .1s linear}
-  .loader-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-  .loader-logo{width:72px;height:72px;border-radius:22px;background:linear-gradient(135deg,#00ff88,#00c2ff,#a100ff);display:grid;place-items:center;font-size:36px;box-shadow:0 0 40px rgba(0,255,136,.5);animation:logoPulse 1.2s ease-in-out infinite}
-  @keyframes logoPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
-  #loadNum{font-size:42px;font-weight:800;letter-spacing:1px;margin-top:8px}
-  #loadNum span{font-size:22px;color:#00ff88}
-  .load-text{font-size:13px;letter-spacing:4px;color:#9a9aa5;font-weight:700}
-  .load-bar{width:180px;height:4px;background:rgba(255,255,255,.1);border-radius:999px;overflow:hidden}
-  .load-bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#00ff88,#00c2ff,#a100ff);border-radius:999px;transition:width .1s}
-  .load-brand{font-size:11px;letter-spacing:5px;color:#00ff88;font-weight:700}
-  .load-sub{font-size:12px;color:#666;letter-spacing:1px}
+  /* ===== LOADER - CIRCLE APP STYLE ===== */
+  #loader{
+    position:fixed;inset:0;z-index:100;background:#06060B;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+    transition:opacity .6s ease, visibility .6s;
+  }
+  #loader.hide{opacity:0;visibility:hidden}
+  .loader-logo{
+    width:120px;height:120px;border-radius:50%;
+    background:linear-gradient(135deg,#00FF88,#00C2FF,#A100FF);
+    display:grid;place-items:center;font-size:58px;
+    box-shadow:0 0 0 8px rgba(0,255,136,.12), 0 0 60px rgba(0,255,136,.45), 0 20px 50px rgba(0,0,0,.6);
+    animation:logoPulse 1.8s ease-in-out infinite;
+    position:relative;
+  }
+  .loader-logo span{filter:drop-shadow(0 4px 10px rgba(0,0,0,.4))}
+  @keyframes logoPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
+  .ring-wrap{position:relative;width:180px;height:180px;display:grid;place-items:center}
+  .ring-wrap svg{position:absolute;inset:0;transform:rotate(-90deg)}
+  .ring-bg{fill:none;stroke:rgba(255,255,255,.12);stroke-width:7}
+  .ring-fill{fill:none;stroke:url(#grad);stroke-width:7;stroke-linecap:round;transition:stroke-dashoffset .15s linear}
+  .percent{
+    font-size:52px;font-weight:800;letter-spacing:-1px;line-height:1;
+    background:linear-gradient(90deg,#00FF88,#00C2FF);-webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  .loader-name{font-size:28px;font-weight:800;letter-spacing:3px}
+  .loader-name small{display:block;text-align:center;font-size:11px;letter-spacing:5px;color:#00FF88;margin-top:4px}
+  .loader-text{font-size:13px;color:#A8A8B5;letter-spacing:.5px}
+  .loader-bar{width:220px;height:6px;background:rgba(255,255,255,.12);border-radius:999px;overflow:hidden}
+  .loader-bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#00FF88,#00C2FF,#A100FF);border-radius:999px;transition:width .15s linear}
 
-  /* Background */
-  .orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.55;animation:float 8s ease-in-out infinite}
-  .orb1{width:420px;height:420px;background:#00ff88;top:-120px;left:-80px}
-  .orb2{width:380px;height:380px;background:#a100ff;bottom:-100px;right:-60px;animation-delay:-4s}
-  .orb3{width:220px;height:220px;background:#00c2ff;top:45%;left:55%;opacity:.25}
-  @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-30px)}}
-  .grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:44px 44px;mask-image:radial-gradient(ellipse at center,black 30%,transparent 75%)}
-  .card{position:relative;z-index:2;width:100%;max-width:420px;background:rgba(255,255,255,.06);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border:1px solid rgba(255,255,255,.12);border-radius:28px;padding:32px 28px 26px;box-shadow:0 30px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.15);animation:pop .6s cubic-bezier(.2,1.4,.4,1)}
+  /* ===== BACKGROUND - CLEAR, NO BLUR ===== */
+  .bg-glow{position:absolute;border-radius:50%;opacity:.35;pointer-events:none}
+  .g1{width:420px;height:420px;background:#00FF88;top:-140px;left:-100px}
+  .g2{width:380px;height:380px;background:#A100FF;bottom:-120px;right:-80px}
+  .g3{width:200px;height:200px;background:#00C2FF;top:50%;left:60%;opacity:.2}
+  .grid{
+    position:absolute;inset:0;pointer-events:none;
+    background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);
+    background-size:44px 44px;
+  }
+
+  /* ===== CARD - CLEAR, NO BLUR ===== */
+  .card{
+    position:relative;z-index:2;width:100%;max-width:430px;
+    background:#121218;
+    border:1px solid rgba(255,255,255,.14);
+    border-radius:28px;padding:32px 28px 26px;
+    box-shadow:0 30px 80px rgba(0,0,0,.7), 0 0 0 1px rgba(0,255,136,.08) inset;
+    animation:pop .6s cubic-bezier(.2,1.4,.4,1);
+  }
   @keyframes pop{from{opacity:0;transform:translateY(20px) scale(.96)}to{opacity:1;transform:none}}
   .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
   .logo{display:flex;align-items:center;gap:11px}
-  .logo-icon{width:48px;height:48px;border-radius:15px;background:linear-gradient(135deg,#00ff88,#00c2ff);display:grid;place-items:center;font-size:24px;box-shadow:0 10px 30px rgba(0,255,136,.35)}
+  .logo-icon{
+    width:50px;height:50px;border-radius:16px;
+    background:linear-gradient(135deg,#00FF88,#00C2FF);
+    display:grid;place-items:center;font-size:25px;
+    box-shadow:0 10px 30px rgba(0,255,136,.35);
+  }
   .logo b{font-size:19px;letter-spacing:.5px;line-height:1}
-  .logo span{font-size:11px;letter-spacing:2.5px;color:#00ff88;font-weight:700}
-  .live{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:1px;background:rgba(0,255,136,.12);border:1px solid rgba(0,255,136,.3);color:#00ff88;padding:6px 10px;border-radius:999px}
-  .live i{width:7px;height:7px;background:#00ff88;border-radius:50%;display:block;box-shadow:0 0 0 0 rgba(0,255,136,.6);animation:pulse 1.6s infinite}
-  @keyframes pulse{70%{box-shadow:0 0 0 8px rgba(0,255,136,0)}100%{box-shadow:0 0 0 0 rgba(0,255,136,0)}}
-  h1{font-size:28px;line-height:1.05;letter-spacing:-.5px}
-  h1 em{font-style:normal;background:linear-gradient(90deg,#00ff88,#00c2ff,#a100ff);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .sub{color:#a8a8b5;font-size:13.5px;margin:8px 0 22px;line-height:1.5}
-  label{font-size:11px;letter-spacing:1.8px;color:#c9c9d1;font-weight:700}
+  .logo span{font-size:11px;letter-spacing:2.5px;color:#00FF88;font-weight:700}
+  .live{
+    display:flex;align-items:center;gap:6px;
+    font-size:11px;font-weight:700;letter-spacing:1px;
+    background:#0E2A1D;border:1px solid rgba(0,255,136,.4);
+    color:#00FF88;padding:7px 11px;border-radius:999px;
+  }
+  .live i{width:7px;height:7px;background:#00FF88;border-radius:50%;display:block;animation:pulse 1.6s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(0,255,136,.6)}100%{box-shadow:0 0 0 9px rgba(0,255,136,0)}}
+  h1{font-size:29px;line-height:1.05;letter-spacing:-.5px}
+  h1 em{font-style:normal;background:linear-gradient(90deg,#00FF88,#00C2FF,#A100FF);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:#A8A8B5;font-size:13.5px;margin:8px 0 22px;line-height:1.5}
+  label{font-size:11px;letter-spacing:1.8px;color:#C9C9D1;font-weight:700}
   .input-wrap{position:relative;margin-top:9px}
   .input-wrap span{position:absolute;left:15px;top:50%;transform:translateY(-50%);font-size:18px}
-  input{width:100%;padding:16px 16px 16px 46px;border-radius:15px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.14);color:#fff;font-size:16px;font-family:'JetBrains Mono',monospace;outline:none;transition:.2s}
-  input:focus{border-color:#00ff88;box-shadow:0 0 0 4px rgba(0,255,136,.15)}
-  input::placeholder{color:#6a6a76}
-  .hint{font-size:12px;color:#8a8a95;margin:9px 2px 18px}
+  input{
+    width:100%;padding:16px 16px 16px 46px;border-radius:15px;
+    background:#0A0A10;border:1px solid rgba(255,255,255,.16);
+    color:#fff;font-size:16px;font-family:'JetBrains Mono',monospace;outline:none;transition:.2s;
+  }
+  input:focus{border-color:#00FF88;box-shadow:0 0 0 4px rgba(0,255,136,.18)}
+  input::placeholder{color:#6A6A76}
+  .hint{font-size:12px;color:#8A8A95;margin:9px 2px 18px}
   .hint b{color:#fff}
-  button{width:100%;padding:16px;border:0;border-radius:15px;cursor:pointer;background:linear-gradient(90deg,#00ff88,#00c2ff);color:#02150a;font-size:16px;font-weight:800;letter-spacing:.2px;box-shadow:0 12px 30px rgba(0,255,136,.30);transition:.2s}
+  button{
+    width:100%;padding:16px;border:0;border-radius:15px;cursor:pointer;
+    background:linear-gradient(90deg,#00FF88,#00C2FF);color:#02150A;
+    font-size:16px;font-weight:800;letter-spacing:.2px;
+    box-shadow:0 12px 30px rgba(0,255,136,.30);transition:.2s;
+  }
   button:hover{transform:translateY(-1px);box-shadow:0 16px 36px rgba(0,255,136,.40)}
   button:active{transform:translateY(1px) scale(.99)}
   button:disabled{opacity:.6;cursor:not-allowed;transform:none}
-  .result{display:none;margin-top:20px;background:rgba(0,0,0,.35);border:1px dashed rgba(0,255,136,.45);border-radius:18px;padding:18px;text-align:center;animation:pop .4s ease}
+  .result{display:none;margin-top:20px;background:#0A0A10;border:1px dashed rgba(0,255,136,.5);border-radius:18px;padding:18px;text-align:center;animation:pop .4s ease}
   .result.show{display:block}
-  .result small{letter-spacing:2px;font-size:10px;color:#9a9aa5;font-weight:700}
-  .code{font-family:'JetBrains Mono',monospace;font-size:34px;font-weight:700;letter-spacing:6px;color:#00ff88;margin:10px 0 4px;text-shadow:0 0 24px rgba(0,255,136,.5)}
-  .timer{font-size:12px;color:#ffb020;font-weight:700;margin-bottom:12px}
+  .result small{letter-spacing:2px;font-size:10px;color:#9A9AA5;font-weight:700}
+  .code{
+    font-family:'JetBrains Mono',monospace;font-size:34px;font-weight:700;letter-spacing:6px;
+    color:#00FF88;margin:10px 0 4px;text-shadow:0 0 24px rgba(0,255,136,.5);
+  }
+  .timer{font-size:12px;color:#FFB020;font-weight:700;margin-bottom:12px}
   .row{display:flex;gap:10px}
-  .btn2{flex:1;padding:12px;border-radius:12px;font-weight:700;cursor:pointer;font-size:14px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.08);color:#fff}
+  .btn2{flex:1;padding:12px;border-radius:12px;font-weight:700;cursor:pointer;font-size:14px;border:1px solid rgba(255,255,255,.18);background:#1A1A24;color:#fff}
   .btn2.primary{background:#fff;color:#000;border-color:#fff}
   .steps{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:20px}
-  .step{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:11px 8px;text-align:center;font-size:11px;line-height:1.4;color:#c8c8d0}
+  .step{background:#1A1A24;border:1px solid rgba(255,255,255,.10);border-radius:14px;padding:11px 8px;text-align:center;font-size:11px;line-height:1.4;color:#C8C8D0}
   .step b{display:block;width:24px;height:24px;border-radius:50%;background:#fff;color:#000;margin:0 auto 6px;line-height:24px;font-size:12px}
-  .footer{margin-top:20px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#7a7a85}
+  .footer{margin-top:20px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#7A7A85}
   .footer b{color:#fff;letter-spacing:1px}
-  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:#fff;color:#000;padding:11px 16px;border-radius:999px;font-size:13px;font-weight:700;opacity:0;pointer-events:none;transition:.3s;z-index:10}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:#fff;color:#000;padding:11px 16px;border-radius:999px;font-size:13px;font-weight:700;opacity:0;pointer-events:none;transition:.3s;z-index:200}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-  .error{color:#ff6b6b;font-size:13px;margin-top:12px;text-align:center;display:none}
-  @media(max-width:480px){.card{padding:26px 20px}.code{font-size:30px;letter-spacing:4px}.loader-ring{width:180px;height:180px}}
+  .error{color:#FF6B6B;font-size:13px;margin-top:12px;text-align:center;display:none}
+  @media(max-width:480px){.card{padding:26px 20px}.code{font-size:30px;letter-spacing:4px}}
 </style>
 </head>
 <body>
 
-  <!-- MINKIRA APP LOADER -->
+  <!-- LOADER -->
   <div id="loader">
-    <div class="loader-ring">
-      <svg viewBox="0 0 200 200">
-        <defs>
-          <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#00ff88"/><stop offset="50%" stop-color="#00c2ff"/><stop offset="100%" stop-color="#a100ff"/>
-          </linearGradient>
-        </defs>
-        <circle class="bg" cx="100" cy="100" r="90"></circle>
-        <circle class="fg" id="ringFg" cx="100" cy="100" r="90"></circle>
+    <div class="ring-wrap">
+      <svg width="180" height="180" viewBox="0 0 180 180">
+        <defs><linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#00FF88"/><stop offset="50%" stop-color="#00C2FF"/><stop offset="100%" stop-color="#A100FF"/>
+        </linearGradient></defs>
+        <circle class="ring-bg" cx="90" cy="90" r="78"></circle>
+        <circle id="ringFill" class="ring-fill" cx="90" cy="90" r="78"></circle>
       </svg>
-      <div class="loader-center">
-        <div class="loader-logo">⚡</div>
-        <div id="loadNum">0<span>%</span></div>
-      </div>
+      <div class="loader-logo"><span>⚡</span></div>
     </div>
-    <div class="load-text" id="loadText">LOADING MINKIRA...</div>
-    <div class="load-bar"><i id="loadBar"></i></div>
-    <div class="load-brand">MINKIRA • YUE YING</div>
-    <div class="load-sub">Best Edition • No one has this</div>
+    <div class="percent" id="percent">0%</div>
+    <div class="loader-name">MINKIRA<small>YUE YING × BOT</small></div>
+    <div class="loader-bar"><i id="loadBar"></i></div>
+    <div class="loader-text" id="loadText">Starting MINKIRA...</div>
   </div>
 
   <div class="grid"></div>
-  <div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div>
+  <div class="bg-glow g1"></div>
+  <div class="bg-glow g2"></div>
+  <div class="bg-glow g3"></div>
 
   <div class="card">
     <div class="top">
-      <div class="logo"><div class="logo-icon">⚡</div><div><b>MINKIRA</b><br><span>YUE YING • BOT</span></div></div>
+      <div class="logo">
+        <div class="logo-icon">⚡</div>
+        <div><b>YUE YING</b><br><span>MINKIRA • BOT</span></div>
+      </div>
       <div class="live"><i></i> ONLINE</div>
     </div>
+
     <h1>Link Your<br><em>WhatsApp in seconds.</em></h1>
     <p class="sub">Enter your WhatsApp number, get a pairing code, link it inside WhatsApp. No QR scan needed.</p>
+
     <label>WHATSAPP NUMBER</label>
-    <div class="input-wrap"><span>📱</span><input id="number" type="tel" inputmode="numeric" placeholder="234 807 156 9915" autocomplete="tel" /></div>
+    <div class="input-wrap">
+      <span>📱</span>
+      <input id="number" type="tel" inputmode="numeric" placeholder="234 807 156 9915" autocomplete="tel" />
+    </div>
     <div class="hint">Use country code — e.g. <b>2348071569915</b> for Nigeria. No <b>+</b> or spaces needed.</div>
+
     <button id="btn" onclick="generate()">✨ Generate Pairing Code</button>
     <div class="error" id="error"></div>
+
     <div class="result" id="result">
       <small>YOUR PAIRING CODE</small>
       <div class="code" id="codeText">•••• ••••</div>
       <div class="timer" id="timer">Expires in 60s</div>
-      <div class="row"><button class="btn2 primary" onclick="copyCode()">📋 Copy Code</button><button class="btn2" onclick="generate(true)">↻ New Code</button></div>
+      <div class="row">
+        <button class="btn2 primary" onclick="copyCode()">📋 Copy Code</button>
+        <button class="btn2" onclick="generate(true)">↻ New Code</button>
+      </div>
     </div>
+
     <div class="steps">
       <div class="step"><b>1</b>Enter number<br>& Generate</div>
       <div class="step"><b>2</b>WhatsApp →<br>Linked Devices</div>
       <div class="step"><b>3</b>Link with<br>phone number</div>
     </div>
-    <div class="footer"><span><b>SMART • FAST • POWERFUL</b></span><span>⚡ MINKIRA v3.0</span></div>
+
+    <div class="footer">
+      <span><b>SMART • FAST • POWERFUL</b></span>
+      <span>⚡ ULTRA v3.0</span>
+    </div>
   </div>
+
   <div class="toast" id="toast">Copied!</div>
 
 <script>
-  // ===== MINKIRA CIRCLE LOADER 1 TO 100 =====
+  // ===== CIRCLE LOADER 1 TO 100 - SLOW & BEAUTIFUL =====
   const loader = document.getElementById("loader");
-  const ringFg = document.getElementById("ringFg");
-  const loadNum = document.getElementById("loadNum");
+  const percentEl = document.getElementById("percent");
   const loadBar = document.getElementById("loadBar");
   const loadText = document.getElementById("loadText");
-  const CIRC = 565;
-  const texts = ["LOADING MINKIRA...","CONNECTING...","LOADING DESIGN...","PREPARING PAIRING...","ALMOST READY...","WELCOME TO MINKIRA ✨"];
+  const ringFill = document.getElementById("ringFill");
+  const CIRC = 2 * Math.PI * 78;
+  ringFill.style.strokeDasharray = CIRC;
+  ringFill.style.strokeDashoffset = CIRC;
+
+  const texts = ["Starting MINKIRA...","Loading design...","Connecting server...","Preparing pairing...","Almost ready...","Welcome to MINKIRA..."];
   let p = 0;
   const loadTimer = setInterval(() => {
-    p++;
-    if (p > 100) p = 100;
-    loadNum.innerHTML = p + "<span>%</span>";
-    ringFg.style.strokeDashoffset = CIRC - (CIRC * p / 100);
+    p += Math.floor(Math.random() * 2) + 1; // slow 1-2 per tick
+    if (p >= 100) { p = 100; clearInterval(loadTimer); setTimeout(()=> loader.classList.add("hide"), 600); }
+    percentEl.textContent = p + "%";
     loadBar.style.width = p + "%";
-    loadText.textContent = texts[Math.min(Math.floor(p / 20), 5)];
-    if (p >= 100) {
-      clearInterval(loadTimer);
-      setTimeout(() => loader.classList.add("done"), 350);
-    }
-  }, 18); // 100 x 18ms = ~1.8s app-style load
+    ringFill.style.strokeDashoffset = CIRC - (CIRC * p / 100);
+    loadText.textContent = texts[Math.min(Math.floor(p / 18), texts.length - 1)];
+  }, 55); // ~ 3 seconds total, slow and smooth
 
-  let countdown = null, timeLeft = 60;
+  // ===== PAIRING LOGIC =====
+  let countdown = null;
+  let timeLeft = 60;
   const input = document.getElementById("number");
   const btn = document.getElementById("btn");
   const result = document.getElementById("result");
   const codeText = document.getElementById("codeText");
   const timerEl = document.getElementById("timer");
   const errorEl = document.getElementById("error");
-  input.addEventListener("input", () => { input.value = input.value.replace(/\D/g,"").slice(0,15); errorEl.style.display="none"; });
-  input.addEventListener("keydown", e => { if(e.key==="Enter") generate(); });
-  function showToast(msg){ const t=document.getElementById("toast"); t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),2000); }
-  function startTimer(){ clearInterval(countdown); timeLeft=60; countdown=setInterval(()=>{ timeLeft--; if(timeLeft<=0){ clearInterval(countdown); timerEl.textContent="Code expired — tap New Code"; timerEl.style.color="#ff6b6b"; } else { timerEl.textContent=`Expires in ${timeLeft}s`; timerEl.style.color="#ffb020"; } },1000); }
-  function copyCode(){ const code=codeText.textContent.replace(/\s/g,""); if(!code||code.includes("•")) return; navigator.clipboard.writeText(code).then(()=>showToast("✅ Code copied!")); }
-  async function generate(isRetry=false){
-    const number=input.value.trim();
-    if(!number||number.length<10){ errorEl.textContent="❌ Enter a valid WhatsApp number with country code"; errorEl.style.display="block"; input.focus(); return; }
-    errorEl.style.display="none"; btn.disabled=true; btn.textContent="⏳ Generating..."; result.classList.remove("show");
-    try{
-      const res=await fetch("/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({number})});
-      const data=await res.json();
-      if(data.code){ let c=data.code.replace(/\s/g,""); if(c.length===8) c=c.slice(0,4)+" "+c.slice(4); codeText.textContent=c; result.classList.add("show"); startTimer(); showToast("✅ Pairing code ready!"); }
-      else { errorEl.textContent="❌ "+(data.message||data.error||"Failed to generate. Try again."); errorEl.style.display="block"; }
-    }catch(e){ errorEl.textContent="❌ Server not reachable. Check if bot is running."; errorEl.style.display="block"; }
-    btn.disabled=false; btn.textContent="✨ Generate Pairing Code";
+
+  input.addEventListener("input", () => {
+    input.value = input.value.replace(/\D/g, "").slice(0, 15);
+    errorEl.style.display = "none";
+  });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") generate(); });
+
+  function showToast(msg) {
+    const t = document.getElementById("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 2000);
+  }
+  function startTimer() {
+    clearInterval(countdown);
+    timeLeft = 60;
+    countdown = setInterval(() => {
+      timeLeft--;
+      if (timeLeft <= 0) {
+        clearInterval(countdown);
+        timerEl.textContent = "Code expired — tap New Code";
+        timerEl.style.color = "#FF6B6B";
+      } else {
+        timerEl.textContent = `Expires in ${timeLeft}s`;
+        timerEl.style.color = "#FFB020";
+      }
+    }, 1000);
+  }
+  function copyCode() {
+    const code = codeText.textContent.replace(/\s/g, "");
+    if (!code || code.includes("•")) return;
+    navigator.clipboard.writeText(code).then(() => showToast("✅ Code copied!"));
+  }
+  async function generate(isRetry = false) {
+    const number = input.value.trim();
+    if (!number || number.length < 10) {
+      errorEl.textContent = "❌ Enter a valid WhatsApp number with country code";
+      errorEl.style.display = "block";
+      input.focus();
+      return;
+    }
+    errorEl.style.display = "none";
+    btn.disabled = true;
+    btn.textContent = "⏳ Generating...";
+    result.classList.remove("show");
+    try {
+      const res = await fetch("/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ number })
+      });
+      const data = await res.json();
+      if (data.code) {
+        let c = data.code.replace(/\s/g, "");
+        if (c.length === 8) c = c.slice(0, 4) + " " + c.slice(4);
+        codeText.textContent = c;
+        result.classList.add("show");
+        startTimer();
+        showToast("✅ Pairing code ready!");
+      } else {
+        errorEl.textContent = "❌ " + (data.message || data.error || "Failed to generate. Try again.");
+        errorEl.style.display = "block";
+      }
+    } catch (e) {
+      errorEl.textContent = "❌ Server not reachable. Check if bot is running.";
+      errorEl.style.display = "block";
+    }
+    btn.disabled = false;
+    btn.textContent = "✨ Generate Pairing Code";
   }
 </script>
 </body>
- </html>
+</html>
