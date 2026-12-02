@@ -1,0 +1,24 @@
+{
+  "name": "minkira",
+  "version": "1.0.0",
+  "description": "Minkira Multi-Device WhatsApp Bot by Faceless",
+  "main": "connection.js",
+  "scripts": {
+    "start": "node connection.js",
+    "dev": "node connection.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.5.0",
+    "qrcode-terminal": "^0.12.0",
+    "express": "^4.21.1",
+    "axios": "^1.7.7",
+    "node-fetch": "^2.7.0",
+    "fs-extra": "^11.2.0",
+    "moment-timezone": "^0.5.46",
+    "chalk": "^4.1.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
