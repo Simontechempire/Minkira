@@ -1,23 +1,27 @@
 require("dotenv").config();
 
+function cleanList(val, fallback) {
+  const raw = val || fallback || "";
+  return raw.split(",").map(n => String(n).replace(/[^0-9]/g, "").trim()).filter(Boolean);
+}
+
 module.exports = {
   botName: process.env.BOT_NAME || "Minkira",
   ownerName: process.env.OWNER_NAME || "Faceless",
 
-  // Your old owner - kept
-  ownerNumber: (process.env.OWNER_NUMBER || "2348071569915").split(","),
+  // ===== OWNER - ALL NAMES SAME, SO owner.js NEVER FAILS =====
+  // Main Owner = you. Has power over ALL sessions.
+  // David pairs = David is owner of HIS session (dynamic, from sock.user.id in owner.js)
+  // Simon pairs = Simon is owner of HIS session
+  // Main Owner can control any session.
+  mainOwner: cleanList(process.env.MAIN_OWNER, process.env.OWNER_NUMBER || "2348071569915"),
+  ownerNumber: cleanList(process.env.OWNER_NUMBER, process.env.MAIN_OWNER || "2348071569915"),
+  owner: cleanList(process.env.OWNER_NUMBER, process.env.MAIN_OWNER || "2348071569915"), // <-- FIX: owner.js uses this
+  sudo: cleanList(process.env.SUDO_NUMBERS, ""),
 
-  // ===== MINKIRA FIX: MAIN OWNER =====
-  // Main Owner = you. Has all power over ALL sessions.
-  // Mat is owner of HIS session only, not Main Owner.
-  // You can put more than 1 Main Owner, separated by comma in .env: MAIN_OWNER=2348071569915,23480...
-  mainOwner: (process.env.MAIN_OWNER || process.env.OWNER_NUMBER || "2348071569915").split(",").map(n => n.trim()).filter(Boolean),
-
-  // ===== MINKIRA FIX: BANNED USERS =====
-  // Main Owner bans with .ban <number> - it adds here in memory.
-  // Put numbers here to ban forever: "23480...,23480..."
-  // Banned user cannot use ANY session.
-  bannedNumbers: (process.env.BANNED_NUMBERS || "").split(",").map(n => n.trim()).filter(Boolean),
+  // ===== BANNED USERS =====
+  // Main Owner bans with .ban - cannot use ANY session
+  bannedNumbers: cleanList(process.env.BANNED_NUMBERS, ""),
 
   prefix: process.env.PREFIX || ".",
   sessionDir: process.env.SESSION_DIR || "./sessions",
@@ -26,7 +30,9 @@ module.exports = {
   channelInvite: process.env.CHANNEL_INVITE || "0029Vb9WJqQA89MqERzbHG0n",
   groqApiKey: process.env.GROQ_API_KEY || "",
   openaiApiKey: process.env.OPENAI_API_KEY || "",
-  mode: process.env.MODE || "public",
+
+  // mode: "public" = everyone can use, "private" / "self" = only owner + sudo
+  mode: (process.env.MODE || "public").toLowerCase(),
   react: {
     wait: "⏳",
     done: "💀"
