@@ -7,13 +7,39 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
-function isOwner(jid) {
-  const num = jid.replace(/\D/g, "");
-  return config.ownerNumber.some(o => num.endsWith(o));
+function getCleanNumber(jid) {
+  return String(jid || "").replace(/@.*/, "").replace(/\D/g, "");
 }
 
-function getCleanNumber(jid) {
-  return jid.replace(/@.*/, "").replace(/\D/g, "");
+// ===== MINKIRA FIX: PER-SESSION OWNER =====
+
+// Main Owner - has power over ALL sessions
+function isMainOwner(jid) {
+  const num = getCleanNumber(jid);
+  const mains = config.mainOwner || config.ownerNumber || [];
+  const list = Array.isArray(mains) ? mains : [mains];
+  return list.some(o => {
+    const clean = String(o).replace(/\D/g, "");
+    return num === clean || num.endsWith(clean) || clean.endsWith(num);
+  });
+}
+
+// Session Owner - owns ONLY his own session
+// sessionId = the phone number that linked that session (from connection.js)
+function isSessionOwner(jid, sessionId) {
+  if (!sessionId) return isMainOwner(jid);
+  if (isMainOwner(jid)) return true; // Main Owner can control any session
+  return getCleanNumber(jid) === getCleanNumber(sessionId);
+}
+
+// isOwner - BACKWARD COMPATIBLE
+// Old code: isOwner(jid)
+// New code: isOwner(jid, sessionId) - use this in commands.js
+// If sessionId is given: Main Owner OR that session's owner = true
+// If no sessionId: only Main Owner = true (safe default)
+function isOwner(jid, sessionId) {
+  if (sessionId) return isSessionOwner(jid, sessionId);
+  return isMainOwner(jid);
 }
 
 async function react(sock, msg, emoji) {
@@ -64,6 +90,8 @@ function fancy(text) {
 module.exports = {
   sleep,
   isOwner,
+  isMainOwner,
+  isSessionOwner,
   getCleanNumber,
   react,
   downloadImage,
