@@ -7,89 +7,135 @@ const config = require("./config");
 const { handleCommand } = require("./commands");
 const { setBotProfile, followChannel } = require("./function");
 
-const sessions = new Map(); // multi-device sessions
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
+const sessions = new Map(); // sessionId → sock
+let isStarting = false;
+
 async function startSession(sessionId = "main") {
-  const sessionPath = path.join(config.sessionDir, sessionId);
-  await fs.ensureDir(sessionPath);
+  if (sessions.has(sessionId)) return sessions.get(sessionId);
 
-  const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
-  const { version } = await fetchLatestBaileysVersion();
+  if (isStarting) {
+    // Wait if another session is starting
+    while (isStarting) await new Promise(r => setTimeout(r, 400));
+    if (sessions.has(sessionId)) return sessions.get(sessionId);
+  }
 
-  const sock = makeWASocket({
-    version,
-    auth: state,
-    logger: pino({ level: "silent" }),
-    browser: Browsers.ubuntu("Chrome"),
-    printQRInTerminal: false,
-    markOnlineOnConnect: false,
-    syncFullHistory: false,
-    generateHighQualityLinkPreview: true
-  });
+  isStarting = true;
 
-  sock.ev.on("creds.update", saveCreds);
+  try {
+    const sessionPath = path.join(config.sessionDir, sessionId);
+    await fs.ensureDir(sessionPath);
 
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr } = update;
+    const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
+    const { version } = await fetchLatestBaileysVersion();
 
-    if (connection === "open") {
-      console.log(`✅ [${sessionId}] Connected as`, sock.user?.id);
-      sessions.set(sessionId, sock);
+    const sock = makeWASocket({
+      version,
+      auth: state,
+      logger: pino({ level: "silent" }),
+      browser: Browsers.ubuntu("Chrome"),
+      printQRInTerminal: false,
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      generateHighQualityLinkPreview: true
+    });
 
-      // Set profile picture
-      await setBotProfile(sock);
+    sock.ev.on("creds.update", saveCreds);
 
-      // Follow the channel
-      await followChannel(sock);
-    }
+    sock.ev.on("connection.update", async (update) => {
+      const { connection, lastDisconnect } = update;
 
-    if (connection === "close") {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = code !== DisconnectReason.loggedOut;
-      console.log(`❌ [${sessionId}] Closed. Reconnect:`, shouldReconnect);
-      if (shouldReconnect) startSession(sessionId);
-    }
-  });
+      if (connection === "open") {
+        console.log(`✅ [${sessionId}] Connected as`, sock.user?.id);
+        sessions.set(sessionId, sock);
 
-  sock.ev.on("messages.upsert", async ({ messages }) => {
-    const msg = messages[0];
-    if (!msg.message || msg.key.fromMe) return;
+        // Set profile picture + follow channel only once
+        try {
+          await setBotProfile(sock);
+          await followChannel(sock);
+        } catch (e) {
+          console.log("Post-connect tasks error:", e.message);
+        }
+      }
 
-    const text =
-      msg.message.conversation ||
-      msg.message.extendedTextMessage?.text ||
-      msg.message.imageMessage?.caption ||
-      "";
+      if (connection === "close") {
+        const code = lastDisconnect?.error?.output?.statusCode;
+        const shouldReconnect = code !== DisconnectReason.loggedOut;
 
-    await handleCommand(sock, msg, text, sessionId);
-  });
+        console.log(`❌ [${sessionId}] Closed. Reconnect:`, shouldReconnect);
+        sessions.delete(sessionId);
 
-  return sock;
+        if (shouldReconnect) {
+          setTimeout(() => startSession(sessionId), 3000);
+        }
+      }
+    });
+
+    sock.ev.on("messages.upsert", async ({ messages }) => {
+      const msg = messages[0];
+      if (!msg.message || msg.key.fromMe) return;
+
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        msg.message.imageMessage?.caption ||
+        "";
+
+      // Prevent reply loops
+      if (
+        text.startsWith("❌") ||
+        text.startsWith("⏳") ||
+        text.startsWith("Pong") ||
+        text.startsWith("✅") ||
+        text.startsWith("Order Complete")
+      ) return;
+
+      await handleCommand(sock, msg, text, sessionId);
+    });
+
+    // Give the socket a moment to initialize
+    await new Promise(r => setTimeout(r, 1500));
+
+    sessions.set(sessionId, sock);
+    isStarting = false;
+    return sock;
+
+  } catch (err) {
+    isStarting = false;
+    console.error("startSession error:", err.message);
+    throw err;
+  }
 }
 
-// ========== DASHBOARD PAIRING API ==========
+// ========== PAIRING ENDPOINT (Reliable method) ==========
 app.post("/pair", async (req, res) => {
   try {
-    const { number } = req.body;
+    const number = (req.body.number || "").replace(/[^0-9]/g, "");
     if (!number) return res.json({ error: "Number required" });
 
-    const clean = number.replace(/\D/g, "");
-    const sessionId = clean;
+    const sessionId = number;
 
-    // Start a new session for this number
-    const sock = await startSession(sessionId);
+    // Start or get existing session
+    let sock = sessions.get(sessionId);
+    if (!sock) {
+      sock = await startSession(sessionId);
+    }
 
-    // Request pairing code
+    // Wait a bit more to make sure socket is ready
+    await new Promise(r => setTimeout(r, 2000));
+
     if (!sock.authState.creds.registered) {
-      const code = await sock.requestPairingCode(clean);
+      const code = await sock.requestPairingCode(number);
+      console.log(`🔐 Pairing code for ${number}: ${code}`);
       return res.json({ success: true, code, sessionId });
     } else {
       return res.json({ success: true, message: "Already registered", sessionId });
     }
   } catch (e) {
+    console.error("Pair error:", e.message);
     res.json({ error: e.message });
   }
 });
@@ -98,11 +144,14 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// Start main session + server
+// Start
 (async () => {
   await fs.ensureDir(config.sessionDir);
-  await startSession("main");          // main owner session
+
+  // Optional: start main session automatically
+  // await startSession("main");
+
   app.listen(config.port, () => {
-    console.log(`🚀 Dashboard: http://localhost:${config.port}`);
+    console.log(`🚀 Dashboard running on http://localhost:${config.port}`);
   });
 })();
