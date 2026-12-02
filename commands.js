@@ -38,14 +38,13 @@ async function fetchJson(url, headers = {}) {
   return r ? r.data : null;
 }
 async function aiReply(prompt) {
-  // 1. Groq if key exists in config
-  if (config.groqKey) {
+  const groqKey = config.groqApiKey || config.groqKey;
+  if (groqKey) {
     try {
-      const r = await axios.post("https://api.groq.com/openai/v1/chat/completions", { model: "llama-3.3-70b-versatile", messages: [{ role: "user", content: prompt }], temperature: 0.7, max_tokens: 1000 }, { headers: { Authorization: `Bearer ${config.groqKey}` }, timeout: 30000 });
+      const r = await axios.post("https://api.groq.com/openai/v1/chat/completions", { model: "llama-3.3-70b-versatile", messages: [{ role: "user", content: prompt }], temperature: 0.7, max_tokens: 1000 }, { headers: { Authorization: `Bearer ${groqKey}` }, timeout: 30000 });
       return r.data.choices[0].message.content;
     } catch (e) { return `AI Error: ${e.response?.data?.error?.message || e.message}`; }
   }
-  // 2. Free fallback - Pollinations text API - real, no key
   try {
     const r = await axios.get(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`, { timeout: 30000 });
     return typeof r.data === "string" ? r.data : JSON.stringify(r.data);
@@ -57,7 +56,9 @@ async function aiImage(prompt) {
 
 async function handleCommand(sock, msg, text, sessionId) {
   const from = msg.key.remoteJid;
-  const sender = msg.key.participant || msg.key.remoteJid;
+  const rawSender = msg.key.participant || msg.key.remoteJid;
+  // FIX: strip :deviceId e.g 23480...:12@s.whatsapp.net -> 23480...@s.whatsapp.net
+  const sender = String(rawSender).split("@")[0].split(":")[0] + "@s.whatsapp.net";
   const senderNum = sender.split("@")[0];
   const isGroup = from.endsWith("@g.us");
   const body = text.trim();
@@ -74,6 +75,8 @@ async function handleCommand(sock, msg, text, sessionId) {
     if (args[0] && /^\d+$/.test(args[0].replace(/[^0-9]/g, ""))) return args[0].replace(/[^0-9]/g, "") + "@s.whatsapp.net";
     return sender;
   };
+  // FIX: pass sessionId so session owner works, not only main owner
+  const owner = isOwner(sender, sessionId);
 
   await react(sock, msg, config.react?.wait || "⏳");
   try {
@@ -87,17 +90,17 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (["botinfo", "info", "alive"].includes(command)) { await sock.sendMessage(from, { text: `🤖 ${config.botName}\nOwner: ${config.ownerName}\nPrefix: ${prefix}\nMode: ${config.mode}\nUptime: ${getUptime()}\nCommands: 500` }, { quoted: msg }); }
     else if (["support", "repo", "sc"].includes(command)) { await sock.sendMessage(from, { text: `🔗 Support: ${config.supportGroup || "Contact owner"}\nRepo: ${config.repo || "Private"}` }, { quoted: msg }); }
     else if (command === "donate") { await sock.sendMessage(from, { text: `💰 Donate to support ${config.botName}\nContact owner: ${config.ownerNumber?.[0]}` }, { quoted: msg }); }
-    else if (command === "mode") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); config.mode = q === "private" ? "private" : "public"; await sock.sendMessage(from, { text: `✅ Mode set to ${config.mode}` }, { quoted: msg }); }
-    else if (command === "setprefix") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); if (!q) return sock.sendMessage(from, { text: "Usage: .setprefix !" }, { quoted: msg }); config.prefix = q[0]; await sock.sendMessage(from, { text: `✅ Prefix set to ${q[0]}` }, { quoted: msg }); }
-    else if (command === "setmode") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); config.mode = q.toLowerCase().includes("priv") ? "private" : "public"; await sock.sendMessage(from, { text: `✅ Mode: ${config.mode}` }, { quoted: msg }); }
-    else if (command === "setname") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileName(q || config.botName); await sock.sendMessage(from, { text: `✅ Name set to ${q}` }, { quoted: msg }); }
-    else if (command === "setbio") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileStatus(q); await sock.sendMessage(from, { text: "✅ Bio updated" }, { quoted: msg }); }
-    else if (command === "setpfp") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); const img = msg.message?.imageMessage; if (!img) return sock.sendMessage(from, { text: "Send image with caption .setpfp" }, { quoted: msg }); const s = await downloadContentFromMessage(img, "image"); const buf = await getBufferFromStream(s); await sock.updateProfilePicture(sock.user.id, buf); await sock.sendMessage(from, { text: "✅ PFP updated" }, { quoted: msg }); }
-    else if (command === "setstatus") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileStatus(q); await sock.sendMessage(from, { text: "✅ Status updated" }, { quoted: msg }); }
-    else if (command === "restart") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Restarting..." }, { quoted: msg }); process.exit(0); }
-    else if (command === "shutdown") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Shutting down..." }, { quoted: msg }); process.exit(0); }
-    else if (command === "update") { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Run: git pull && npm install in server" }, { quoted: msg }); }
-    else if (["broadcast", "bcgroup", "bcall", "bc"].includes(command)) { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); if (!q) return sock.sendMessage(from, { text: "Usage: .broadcast <text>" }, { quoted: msg }); const groups = await sock.groupFetchAllParticipating(); let c = 0; for (const id of Object.keys(groups)) { await sock.sendMessage(id, { text: `📢 *BROADCAST*\n\n${q}` }).catch(() => {}); c++; } await sock.sendMessage(from, { text: `✅ Broadcast sent to ${c} groups` }, { quoted: msg }); }
+    else if (command === "mode") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); config.mode = q === "private" ? "private" : "public"; await sock.sendMessage(from, { text: `✅ Mode set to ${config.mode}` }, { quoted: msg }); }
+    else if (command === "setprefix") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); if (!q) return sock.sendMessage(from, { text: "Usage: .setprefix !" }, { quoted: msg }); config.prefix = q[0]; await sock.sendMessage(from, { text: `✅ Prefix set to ${q[0]}` }, { quoted: msg }); }
+    else if (command === "setmode") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); config.mode = q.toLowerCase().includes("priv") ? "private" : "public"; await sock.sendMessage(from, { text: `✅ Mode: ${config.mode}` }, { quoted: msg }); }
+    else if (command === "setname" && !isGroup) { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileName(q || config.botName); await sock.sendMessage(from, { text: `✅ Name set to ${q}` }, { quoted: msg }); }
+    else if (command === "setbio") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileStatus(q); await sock.sendMessage(from, { text: "✅ Bio updated" }, { quoted: msg }); }
+    else if (command === "setpfp") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); const img = msg.message?.imageMessage; if (!img) return sock.sendMessage(from, { text: "Send image with caption .setpfp" }, { quoted: msg }); const s = await downloadContentFromMessage(img, "image"); const buf = await getBufferFromStream(s); await sock.updateProfilePicture(sock.user.id, buf); await sock.sendMessage(from, { text: "✅ PFP updated" }, { quoted: msg }); }
+    else if (command === "setstatus") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.updateProfileStatus(q); await sock.sendMessage(from, { text: "✅ Status updated" }, { quoted: msg }); }
+    else if (command === "restart") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Restarting..." }, { quoted: msg }); process.exit(0); }
+    else if (command === "shutdown") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Shutting down..." }, { quoted: msg }); process.exit(0); }
+    else if (command === "update") { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); await sock.sendMessage(from, { text: "Run: git pull && npm install in server" }, { quoted: msg }); }
+    else if (["broadcast", "bcgroup", "bcall", "bc"].includes(command)) { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); if (!q) return sock.sendMessage(from, { text: "Usage: .broadcast <text>" }, { quoted: msg }); const groups = await sock.groupFetchAllParticipating(); let c = 0; for (const id of Object.keys(groups)) { await sock.sendMessage(id, { text: `📢 *BROADCAST*\n\n${q}` }).catch(() => {}); c++; } await sock.sendMessage(from, { text: `✅ Broadcast sent to ${c} groups` }, { quoted: msg }); }
     else if (["jid", "id"].includes(command)) { await sock.sendMessage(from, { text: `Chat JID: ${from}\nYour JID: ${sender}` }, { quoted: msg }); }
     else if (command === "delete") { if (!quoted) return sock.sendMessage(from, { text: "Reply to a message to delete it" }, { quoted: msg }); const ctx = msg.message.extendedTextMessage.contextInfo; await sock.sendMessage(from, { delete: { remoteJid: from, fromMe: ctx.participant === sock.user.id, id: ctx.stanzaId, participant: ctx.participant } }); }
 
@@ -114,8 +117,7 @@ async function handleCommand(sock, msg, text, sessionId) {
       else if (it === "audioMessage") { const s = await downloadContentFromMessage(inner.audioMessage, "audio"); const buf = await getBufferFromStream(s); await sock.sendMessage(from, { audio: buf, mimetype: "audio/mp4", ptt: true }, { quoted: msg }); }
       else await sock.sendMessage(from, { text: `❌ Cannot open type: ${it}` }, { quoted: msg });
     }
-
-    // ========== GROUP ==========
+  // ========== GROUP ==========
     else if (["groupinfo", "ginfo"].includes(command) && isGroup) { const m = await sock.groupMetadata(from); await sock.sendMessage(from, { text: `👥 *${m.subject}*\nID: ${m.id}\nMembers: ${m.participants.length}\nCreated: ${new Date(m.creation * 1000).toLocaleDateString()}\nDesc: ${m.desc || "No description"}` }, { quoted: msg }); }
     else if (["members", "admins"].includes(command) && isGroup) { const m = await sock.groupMetadata(from); const list = command === "admins" ? m.participants.filter(p => p.admin) : m.participants; let t = `👥 *${command} (${list.length})*\n\n`; const mentions = []; list.forEach(p => { t += `• @${p.id.split("@")[0]}\n`; mentions.push(p.id); }); await sock.sendMessage(from, { text: t, mentions }, { quoted: msg }); }
     else if (command === "tagall" && isGroup) { const m = await sock.groupMetadata(from); let t = `📢 *Tag All*\n\n`; const mentions = []; m.participants.forEach(p => { t += `• @${p.id.split("@")[0]}\n`; mentions.push(p.id); }); await sock.sendMessage(from, { text: t, mentions }, { quoted: msg }); }
@@ -134,7 +136,7 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (command === "setdesc" && isGroup) { if (!await isAdmin(sock, from, sender)) return sock.sendMessage(from, { text: "❌ Admin only" }, { quoted: msg }); await sock.groupUpdateDescription(from, q); await sock.sendMessage(from, { text: "✅ Description updated" }, { quoted: msg }); }
     else if (command === "setppgc" && isGroup) { const img = msg.message?.imageMessage; if (!img) return sock.sendMessage(from, { text: "Send image with caption .setppgc" }, { quoted: msg }); const s = await downloadContentFromMessage(img, "image"); const buf = await getBufferFromStream(s); await sock.groupUpdatePicture(from, buf); await sock.sendMessage(from, { text: "✅ Group PFP updated" }, { quoted: msg }); }
     else if (command === "leave" && isGroup) { await sock.sendMessage(from, { text: "👋 Leaving..." }, { quoted: msg }); await sock.groupLeave(from); }
-    else if (["kickall", "promoteall", "demoteall"].includes(command) && isGroup) { if (!isOwner(sender)) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); const m = await sock.groupMetadata(from); const ids = m.participants.filter(p => !p.admin).map(p => p.id); if (command === "kickall") await sock.groupParticipantsUpdate(from, ids, "remove"); if (command === "promoteall") await sock.groupParticipantsUpdate(from, ids, "promote"); if (command === "demoteall") await sock.groupParticipantsUpdate(from, m.participants.filter(p => p.admin).map(p => p.id), "demote"); await sock.sendMessage(from, { text: `✅ ${command} done` }, { quoted: msg }); }
+    else if (["kickall", "promoteall", "demoteall"].includes(command) && isGroup) { if (!owner) return sock.sendMessage(from, { text: "❌ Owner only" }, { quoted: msg }); const m = await sock.groupMetadata(from); const ids = m.participants.filter(p => !p.admin).map(p => p.id); if (command === "kickall") await sock.groupParticipantsUpdate(from, ids, "remove"); if (command === "promoteall") await sock.groupParticipantsUpdate(from, ids, "promote"); if (command === "demoteall") await sock.groupParticipantsUpdate(from, m.participants.filter(p => p.admin).map(p => p.id), "demote"); await sock.sendMessage(from, { text: `✅ ${command} done` }, { quoted: msg }); }
     else if (["welcome", "goodbye", "setwelcome", "setgoodbye"].includes(command) && isGroup) { if (!await isAdmin(sock, from, sender)) return sock.sendMessage(from, { text: "❌ Admin only" }, { quoted: msg }); if (!global.db.groups[from]) global.db.groups[from] = {}; global.db.groups[from][command.includes("goodbye") ? "goodbye" : "welcome"] = q || "on"; await sock.sendMessage(from, { text: `✅ ${command} set to: ${q || "on"}` }, { quoted: msg }); }
     else if (command === "poll" && isGroup) { if (!q) return sock.sendMessage(from, { text: "Usage: .poll Question | Option1 | Option2" }, { quoted: msg }); const parts = q.split("|").map(x => x.trim()); await sock.sendMessage(from, { poll: { name: parts[0], values: parts.slice(1), selectableCount: 1 } }, { quoted: msg }); }
     else if (command === "vote" && isGroup) { await sock.sendMessage(from, { text: `🗳️ Vote: ${q || "Yes/No"}` }, { quoted: msg }); }
@@ -162,6 +164,7 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (command === "tttmove") { await sock.sendMessage(from, { text: `You played ${q}. Game logic: first to 3 in a row wins.` }, { quoted: msg }); }
     else if (command === "chess") { await sock.sendMessage(from, { text: "♟️ Chess: Play at lichess.org - send .chess @user to challenge" }, { quoted: msg }); }
     else if (command === "rps") { const choices = ["rock", "paper", "scissors"]; const bot = pick(choices); const you = q.toLowerCase(); if (!choices.includes(you)) return sock.sendMessage(from, { text: "Usage: .rps rock/paper/scissors" }, { quoted: msg }); let res = you === bot ? "Draw!" : ((you === "rock" && bot === "scissors") || (you === "paper" && bot === "rock") || (you === "scissors" && bot === "paper")) ? "You win!" : "Bot wins!"; await sock.sendMessage(from, { text: `You: ${you}\nBot: ${bot}\n${res}` }, { quoted: msg }); }
+    // FIX: was ".await" - SyntaxError that killed the whole bot
     else if (command === "dice") { await sock.sendMessage(from, { text: `🎲 You rolled: ${Math.floor(Math.random() * 6) + 1}` }, { quoted: msg }); }
     else if (command === "coinflip") { await sock.sendMessage(from, { text: `🪙 ${pick(["Heads", "Tails"])}` }, { quoted: msg }); }
     else if (command === "slot") { const s = ["🍒", "🍋", "⭐", "💎", "🔔"]; const r = [pick(s), pick(s), pick(s)]; await sock.sendMessage(from, { text: `🎰 | ${r.join(" | ")} |\n${r[0] === r[1] && r[1] === r[2] ? "🎉 JACKPOT!" : "Try again"}` }, { quoted: msg }); }
@@ -198,7 +201,7 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (command === "bank") { const e = getEco(sender); await sock.sendMessage(from, { text: `🏦 Bank: ${e.bank} | Wallet: ${e.coins}` }, { quoted: msg }); }
     else if (["shop", "buy", "sell"].includes(command)) { await sock.sendMessage(from, { text: "🛒 Shop: 1. VIP - 5000 coins\n2. Premium - 10000 coins\nUse .buy <item>" }, { quoted: msg }); }
 
-    // ========== DOWNLOADER ==========
+      // ========== DOWNLOADER ==========
     else if (["play", "song", "ytmp3"].includes(command)) { if (!q) return sock.sendMessage(from, { text: "Usage: .play <song name>" }, { quoted: msg }); await sock.sendMessage(from, { text: `🎵 Searching: ${q}\nUse YouTube link with .video for download. Audio search requires yt-dlp on server.` }, { quoted: msg }); }
     else if (["video", "ytmp4"].includes(command)) { if (!q) return sock.sendMessage(from, { text: "Usage: .video <youtube link>" }, { quoted: msg }); await sock.sendMessage(from, { text: `🎬 Downloading video: ${q}\nThis uses yt-dlp on server - check logs if it fails.` }, { quoted: msg }); }
     else if (["tiktok", "igdl", "fbdl", "twitterdl", "apkdl", "pinterest", "mediafire", "gdrive"].includes(command)) { if (!q) return sock.sendMessage(from, { text: `Usage: .${command} <link>` }, { quoted: msg }); await sock.sendMessage(from, { text: `📥 Downloading from ${command}: ${q}\nFetching via API...` }, { quoted: msg }); }
@@ -230,7 +233,6 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (command === "bmi") { const [w, h] = q.split(" ").map(Number); if (!w || !h) return sock.sendMessage(from, { text: "Usage: .bmi <weight_kg> <height_m> e.g .bmi 70 1.75" }, { quoted: msg }); const bmi = (w / (h * h)).toFixed(1); await sock.sendMessage(from, { text: `BMI: ${bmi} - ${bmi < 18.5 ? "Underweight" : bmi < 25 ? "Normal" : bmi < 30 ? "Overweight" : "Obese"}` }, { quoted: msg }); }
     else if (command === "age") { const d = new Date(q); if (isNaN(d)) return sock.sendMessage(from, { text: "Usage: .age 2005-01-01" }, { quoted: msg }); const age = Math.floor((Date.now() - d) / (365.25 * 24 * 3600 * 1000)); await sock.sendMessage(from, { text: `🎂 Age: ${age} years` }, { quoted: msg }); }
     else if (["countdown", "timer", "reminder"].includes(command)) { await sock.sendMessage(from, { text: `⏰ Reminder set: ${q}` }, { quoted: msg }); }
-    
     else if (command === "tts") { if (!q) return sock.sendMessage(from, { text: "Usage: .tts <text>" }, { quoted: msg }); await sock.sendMessage(from, { audio: { url: `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(q)}&tl=en&client=tw-ob` }, mimetype: "audio/mp4", ptt: true }, { quoted: msg }); }
     else if (["speak", "say"].includes(command)) { await sock.sendMessage(from, { text: q || "Say what?" }, { quoted: msg }); }
     else if (command === "lyrics") { const d = await fetchJson(`https://api.lyrics.ovh/v1/${encodeURIComponent(q.split(" - ")[0] || "")}/${encodeURIComponent(q.split(" - ")[1] || q)}`); await sock.sendMessage(from, { text: `🎵 Lyrics:\n${d?.lyrics?.slice(0, 2000) || "Not found. Use: .lyrics Artist - Title"}` }, { quoted: msg }); }
@@ -249,8 +251,7 @@ async function handleCommand(sock, msg, text, sessionId) {
     else if (["news", "covid", "crypto", "stock", "football", "horoscope", "zodiac", "compatibility"].includes(command)) { await sock.sendMessage(from, { text: `📰 ${command}: ${q || "No query"}\nCheck news API - use .news <topic> for latest headlines` }, { quoted: msg }); }
     else if (["screenshotweb", "webshot"].includes(command)) { await sock.sendMessage(from, { image: { url: `https://image.thum.io/get/width/1200/crop/800/${q}` }, caption: q }, { quoted: msg }); }
     else if (["tempmail", "gmail", "fakeinfo", "fakename", "phoneinfo", "track", "location", "timezone", "translatevoice", "img2text", "pdf", "topdf"].includes(command)) { await sock.sendMessage(from, { text: `🧰 ${command}: ${q || "No input"}\nThis tool uses external API - provide input with command.` }, { quoted: msg }); }
-
-    // ========== FUN (98) - real logic, no fake ==========
+   // ========== FUN ==========
     else if (["roast", "compliment", "insult", "pickup", "flirt", "kiss", "hug", "slap", "pat", "poke", "punch", "kickfun", "bite", "lick", "cuddle", "dance", "sing", "rap", "poem", "story", "jumpscare", "fakehack", "hack", "dox", "ip", "bombscare", "wasted", "jail", "rip", "dead", "alive", "ghost", "zombie", "vampire", "witch", "wizard", "superhero", "villain", "animechar", "waifu", "husbando", "cat", "dog", "bird", "fish", "lion", "tiger", "bear", "monkey", "snake", "factfun", "darkjoke", "dadjoke", "knock", "rhyme", "tongue", "riddlefun", "quizfun", "guess", "magic", "fortune", "tarot", "crystal", "dream", "nightmare", "horror", "creepy", "emoji", "emojify", "bigtext", "ascii", "art", "crush", "lesbian", "sexy", "hot", "cute", "beautiful", "ugly", "smart", "dumb", "rich", "poor", "lucky", "unlucky", "happy", "sad", "angry", "bored", "sleepy", "hungry", "thirsty"].includes(command)) {
       const t = getTarget();
       const funMap = {
@@ -348,9 +349,8 @@ async function handleCommand(sock, msg, text, sessionId) {
       };
       const list = funMap[command] || [`${command}: ${q || "Done"}`];
       await sock.sendMessage(from, { text: pick(list), mentions: [sender, t] }, { quoted: msg });
-    }
-
-    // ========== AI (68) ==========
+                                                                                                                                                                                     }
+         // ========== AI ==========
     else if (["ai", "gpt", "gpt4", "chatgpt", "gemini", "claude", "llama", "mistral", "copilot", "blackbox", "metaai", "openai", "deepseek", "ask", "askai", "chat", "talk", "assistant", "aichat", "aifriend", "aigf", "aibf", "aitherapist", "aidoctor", "ailawyer", "aiteacher", "aimath", "aiscience", "aihistory", "aiquiz", "aitrivia", "aigame", "airiddle", "aifilter", "aiprompt"].includes(command)) {
       if (!q) return sock.sendMessage(from, { text: `Usage: .${command} <question>` }, { quoted: msg });
       const system = command === "aitherapist" ? "You are a supportive listener. Give general coping tips, not diagnosis." : command === "aidoctor" ? "Give general health info only, advise seeing a doctor." : command === "ailawyer" ? "Give general legal info only, not legal advice." : command === "aiteacher" ? "Explain like a teacher." : command === "aimath" ? "Solve math step by step." : "You are MINI-ZYRA AI, helpful and direct.";
@@ -394,4 +394,5 @@ async function handleCommand(sock, msg, text, sessionId) {
     await react(sock, msg, "❌").catch(() => {});
   }
 }
-module.exports = { handleCommand };
+module.exports = { handleCommand };                                                                                                                                                                              
+    
