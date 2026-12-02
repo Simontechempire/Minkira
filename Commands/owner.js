@@ -1,9 +1,9 @@
-// Commands/owner.js - OWNER - Real Owner Commands
+// Commands/owner.js - OWNER - Dynamic Owner + Private/Public Mode
 const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 
-// ===== FANCY FONT KEYBOARD =====
+// ===== FANCY FONT =====
 function fancy(text, style = "bold") {
   if (!text) return text;
   const dBold = { "0": "𝟎", "1": "𝟏", "2": "𝟐", "3": "𝟑", "4": "𝟒", "5": "𝟓", "6": "𝟔", "7": "𝟕", "8": "𝟖", "9": "𝟗" };
@@ -34,14 +34,43 @@ const D = (t) => fancy(t, "double");
 async function reply(sock, msg, text) {
   await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
 }
-function isOwner(msg) {
-  const sender = (msg.key.participant || msg.key.remoteJid || "").split("@")[0].split(":")[0];
-  const owners = config.owner || [];
-  return owners.map(String).includes(sender);
+
+// ===== DYNAMIC OWNER FIX =====
+// Owner = bot's own number (whoever paired) + config.owner + sudo list + fromMe
+function cleanNum(jid) {
+  return (jid || "").split("@")[0].split(":")[0];
+}
+function getBotNumber(sock) {
+  return cleanNum(sock.user?.id || "");
+}
+function getSudoList() {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, "../database/sudo.json"))); } catch { return []; }
+}
+function isOwner(sock, msg) {
+  if (msg.key.fromMe) return true; // you sending from paired phone
+  const sender = cleanNum(msg.key.participant || msg.key.remoteJid || "");
+  const botNum = getBotNumber(sock);
+  if (sender && botNum && sender === botNum) return true;
+  const owners = (config.owner || []).map(x => String(x).replace(/[^0-9]/g, ""));
+  if (owners.includes(sender)) return true;
+  const sudo = getSudoList().map(x => cleanNum(x));
+  if (sudo.includes(sender)) return true;
+  return false;
+}
+function isSudo(sock, msg) {
+  const sender = cleanNum(msg.key.participant || msg.key.remoteJid || "");
+  return getSudoList().map(x => cleanNum(x)).includes(sender);
 }
 function checkOwner(sock, msg) {
-  if (!isOwner(msg)) { reply(sock, msg, `❌ ${B("Owner only")}`); return false; }
+  if (!isOwner(sock, msg)) { reply(sock, msg, `❌ ${B("Owner only")}`); return false; }
   return true;
+}
+// For public/private check - use this in index.js too
+function canUseBot(sock, msg) {
+  const mode = (config.mode || "public").toLowerCase();
+  if (mode === "public") return true; // everyone can use
+  // private / self / private mode -> only owner/sudo
+  return isOwner(sock, msg);
 }
 function getTarget(msg, args) {
   const quoted = msg.message?.extendedTextMessage?.contextInfo?.participant;
@@ -59,21 +88,53 @@ function saveSudo(d) { if (!fs.existsSync(path.dirname(SUDO_PATH))) fs.mkdirSync
 
 module.exports = {
   category: "OWNER",
+  // export helpers for index.js / connection.js
+  isOwner, canUseBot, getBotNumber,
   commands: {
 
-    // 1 - OWNER: show owner contact (real from config)
     owner: async (sock, msg) => {
-      const ownerNum = (config.owner?.[0] || "").toString();
+      const ownerNum = getBotNumber(sock) || (config.owner?.[0] || "");
       await sock.sendMessage(msg.key.remoteJid, { contacts: { displayName: config.botName || "Owner", contacts: [{ vcard: `BEGIN:VCARD\nVERSION:3.0\nFN:${config.botName || "Owner"}\nTEL;type=CELL;type=VOICE;waid=${ownerNum}:+${ownerNum}\nEND:VCARD` }] } }, { quoted: msg });
     },
 
-    // 2 - ME / OWNERINFO
     ownerinfo: async (sock, msg) => {
-      const ownerNum = config.owner?.[0] || "Not set";
-      await reply(sock, msg, `👑 ${B("OWNER")}\n\nNumber: +${ownerNum}\nBot: ${config.botName || "Bot"}\nPrefix: ${config.prefix || "."}`);
+      const ownerNum = getBotNumber(sock) || config.owner?.[0] || "Not set";
+      await reply(sock, msg, `👑 ${B("OWNER")}\n\nNumber: +${ownerNum}\nBot: ${config.botName || "Bot"}\nPrefix: ${config.prefix || "."}\nMode: ${config.mode || "public"}\nSudo: ${loadSudo().length} users`);
     },
 
-    // 3 - BROADCAST: real to all groups + all chats
+    // MISSING: who am I / my id
+    me: async (sock, msg) => {
+      const sender = cleanNum(msg.key.participant || msg.key.remoteJid);
+      await reply(sock, msg, `👤 ${B("YOU")}\n\nNumber: +${sender}\nOwner: ${isOwner(sock, msg) ? "✅ YES" : "❌ NO"}\nSudo: ${isSudo(sock, msg) ? "✅ YES" : "❌ NO"}\nBot: +${getBotNumber(sock)}`);
+    },
+    myid: async (sock, msg) => {
+      const sender = cleanNum(msg.key.participant || msg.key.remoteJid);
+      await reply(sock, msg, `🆔 Your ID: ${sender}@s.whatsapp.net\nBot ID: ${getBotNumber(sock)}`);
+    },
+
+    // MISSING: MODE CHECK + QUICK MODE
+    getmode: async (sock, msg) => {
+      await reply(sock, msg, `⚙️ ${B("MODE")}: ${config.mode || "public"}\n\n${B("public")} = everyone can use\n${B("private/self")} = only owner/sudo`);
+    },
+    public: async (sock, msg) => {
+      if (!checkOwner(sock, msg)) return;
+      config.mode = "public";
+      try { let c = fs.readFileSync(path.join(__dirname, "../config.js"), "utf8"); c = c.replace(/mode:\s*["'][^"']*["']/, `mode: "public"`); fs.writeFileSync(path.join(__dirname, "../config.js"), c); } catch {}
+      await reply(sock, msg, `🌍 ${B("Mode: PUBLIC")}\nEveryone can now use bot`);
+    },
+    self: async (sock, msg) => {
+      if (!checkOwner(sock, msg)) return;
+      config.mode = "self";
+      try { let c = fs.readFileSync(path.join(__dirname, "../config.js"), "utf8"); c = c.replace(/mode:\s*["'][^"']*["']/, `mode: "self"`); fs.writeFileSync(path.join(__dirname, "../config.js"), c); } catch {}
+      await reply(sock, msg, `🔒 ${B("Mode: SELF / PRIVATE")}\nOnly owner/sudo can use bot`);
+    },
+    private: async (sock, msg) => {
+      if (!checkOwner(sock, msg)) return;
+      config.mode = "private";
+      try { let c = fs.readFileSync(path.join(__dirname, "../config.js"), "utf8"); c = c.replace(/mode:\s*["'][^"']*["']/, `mode: "private"`); fs.writeFileSync(path.join(__dirname, "../config.js"), c); } catch {}
+      await reply(sock, msg, `🔒 ${B("Mode: PRIVATE")}\nOnly owner/sudo can use bot`);
+    },
+
     broadcast: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const text = args.join(" ");
@@ -85,8 +146,6 @@ module.exports = {
       }
       await reply(sock, msg, `✅ ${B("Broadcast sent to")} ${count} groups`);
     },
-
-    // 4 - BC: alias
     bc: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const text = args.join(" ");
@@ -96,8 +155,6 @@ module.exports = {
       for (const gid of Object.keys(groups)) { try { await sock.sendMessage(gid, { text }); count++; } catch {} }
       await reply(sock, msg, `✅ ${S("Broadcast sent to")} ${count} groups`);
     },
-
-    // 5 - BCGROUP: broadcast to groups only with image if quoted
     bcgroup: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const text = args.join(" ") || "Broadcast";
@@ -106,13 +163,10 @@ module.exports = {
       for (const gid of Object.keys(groups)) { try { await sock.sendMessage(gid, { text: `📢 ${text}` }); count++; } catch {} }
       await reply(sock, msg, `✅ ${B("BC Group sent to")} ${count}`);
     },
-
-    // 6 - BCALL: broadcast to all private chats (real - from chats list via groupFetch + store)
     bcall: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const text = args.join(" ");
       if (!text) return reply(sock, msg, `Usage: .bcall Hello`);
-      // Get all chats from store if available, else groups only
       const chats = sock.chats ? Object.keys(sock.chats) : [];
       let count = 0;
       for (const jid of chats) {
@@ -120,8 +174,6 @@ module.exports = {
       }
       await reply(sock, msg, `✅ ${B("BC All sent to")} ${count} private chats`);
     },
-
-    // 7 - SETPP: set bot profile picture (real)
     setpp: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
@@ -134,8 +186,6 @@ module.exports = {
       await sock.updateProfilePicture(sock.user.id, buf);
       await reply(sock, msg, `✅ ${B("Bot profile picture updated")}`);
     },
-
-    // 8 - SETBOTPP alias
     setbotpp: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
@@ -148,8 +198,6 @@ module.exports = {
       await sock.updateProfilePicture(sock.user.id, buf);
       await reply(sock, msg, `✅ ${S("Bot PP updated")}`);
     },
-
-    // 9 - SETBIO / SETSTATUS: set bot about (real)
     setbio: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const bio = args.join(" ");
@@ -157,8 +205,6 @@ module.exports = {
       await sock.updateProfileStatus(bio);
       await reply(sock, msg, `✅ ${B("Bio updated to:")} ${bio}`);
     },
-
-    // 10 - SETSTATUS alias
     setstatus: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const bio = args.join(" ");
@@ -166,8 +212,6 @@ module.exports = {
       await sock.updateProfileStatus(bio);
       await reply(sock, msg, `✅ ${B("Status updated")}`);
     },
-
-    // 11 - SETNAME: set bot profile name (real)
     setname: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const name = args.join(" ");
@@ -175,8 +219,6 @@ module.exports = {
       await sock.updateProfileName(name);
       await reply(sock, msg, `✅ ${B("Bot name updated to:")} ${name}`);
     },
-
-    // 12 - BLOCK: real block
     block: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -184,8 +226,6 @@ module.exports = {
       await sock.updateBlockStatus(target, "block");
       await reply(sock, msg, `🚫 ${B("Blocked")} @${target.split("@")[0]}`);
     },
-
-    // 13 - UNBLOCK: real
     unblock: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -193,8 +233,6 @@ module.exports = {
       await sock.updateBlockStatus(target, "unblock");
       await reply(sock, msg, `✅ ${B("Unblocked")} @${target.split("@")[0]}`);
     },
-
-    // 14 - BLOCKLIST: real fetch blocklist
     blocklist: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const list = await sock.fetchBlocklist();
@@ -203,8 +241,6 @@ module.exports = {
       list.forEach((j, i) => { out += `${i + 1}. +${j.split("@")[0]}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 15 - JOIN: real join via link
     join: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const link = args[0];
@@ -213,29 +249,21 @@ module.exports = {
       const res = await sock.groupAcceptInvite(code);
       await reply(sock, msg, `✅ ${B("Joined:")} ${res}`);
     },
-
-    // 16 - LEAVE: real leave group
     leave: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       await reply(sock, msg, `👋 ${S("Leaving...")}`);
       await sock.groupLeave(msg.key.remoteJid);
     },
-
-    // 17 - SHUTDOWN: real logout / end process
     shutdown: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       await reply(sock, msg, `🛑 ${B("Shutting down...")}`);
       setTimeout(() => process.exit(0), 1000);
     },
-
-    // 18 - RESTART: real restart process (pm2 / node)
     restart: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       await reply(sock, msg, `🔄 ${B("Restarting...")}`);
-      setTimeout(() => process.exit(1), 1000); // pm2 / panel will restart on exit 1
+      setTimeout(() => process.exit(1), 1000);
     },
-
-    // 19 - BAN: real ban user from bot (saves to ban.json)
     ban: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -243,8 +271,6 @@ module.exports = {
       const db = loadBan(); db[target] = true; saveBan(db);
       await reply(sock, msg, `🚫 ${B("Banned")} @${target.split("@")[0]} ${I("from using bot")}`);
     },
-
-    // 20 - UNBAN: real
     unban: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -252,8 +278,6 @@ module.exports = {
       const db = loadBan(); delete db[target]; saveBan(db);
       await reply(sock, msg, `✅ ${B("Unbanned")} @${target.split("@")[0]}`);
     },
-
-    // 21 - BANLIST: real
     banlist: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const db = loadBan();
@@ -263,8 +287,6 @@ module.exports = {
       keys.forEach((j, i) => { out += `${i + 1}. @${j.split("@")[0]}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 22 - ADDSUDO: real
     addsudo: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -274,8 +296,6 @@ module.exports = {
       saveSudo(list);
       await reply(sock, msg, `✅ ${B("Added sudo:")} @${target.split("@")[0]}`);
     },
-
-    // 23 - DELSUDO: real
     delsudo: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args);
@@ -284,8 +304,6 @@ module.exports = {
       saveSudo(list);
       await reply(sock, msg, `✅ ${B("Removed sudo:")} @${target.split("@")[0]}`);
     },
-
-    // 24 - SUDOLIST: real
     sudolist: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const list = loadSudo();
@@ -294,8 +312,6 @@ module.exports = {
       list.forEach((j, i) => { out += `${i + 1}. @${j.split("@")[0]}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 25 - EVAL: real eval - owner only, returns real result
     eval: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const code = args.join(" ");
@@ -308,8 +324,6 @@ module.exports = {
         await reply(sock, msg, `❌ ${B("Eval Error:")}\n${e.message}`);
       }
     },
-
-    // 26 - EXEC: real shell exec - owner only
     exec: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const { exec } = require("child_process");
@@ -319,35 +333,27 @@ module.exports = {
         reply(sock, msg, `💻 ${B("EXEC")}: ${cmd}\n\n${stdout || stderr || err?.message || "Done"}`.slice(0, 3000));
       });
     },
-
-    // 27 - SAVE: save quoted message to owner DM (real - forwards)
     save: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
-      const ownerJid = config.owner?.[0] + "@s.whatsapp.net";
+      const ownerJid = getBotNumber(sock) + "@s.whatsapp.net";
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
       if (!quoted) return reply(sock, msg, `Reply to a message with .save`);
       await sock.sendMessage(ownerJid, { text: `💾 Saved from ${msg.key.remoteJid}` });
       await sock.sendMessage(ownerJid, quoted);
       await reply(sock, msg, `✅ ${S("Saved to your DM")}`);
     },
-
-    // 28 - PING OWNER: check bot uptime + memory (real)
     stats: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       const uptime = process.uptime();
       const mem = process.memoryUsage();
-      await reply(sock, msg, `📊 ${B("BOT STATS")}\n\n⏱️ Uptime: ${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m ${Math.floor(uptime % 60)}s\n💾 RAM: ${(mem.heapUsed / 1024 / 1024).toFixed(1)} MB\n🤖 Bot: +${sock.user?.id?.split(":")[0]}\n👑 Owner: +${config.owner?.[0]}`);
+      await reply(sock, msg, `📊 ${B("BOT STATS")}\n\n⏱️ Uptime: ${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m ${Math.floor(uptime % 60)}s\n💾 RAM: ${(mem.heapUsed / 1024 / 1024).toFixed(1)} MB\n🤖 Bot: +${getBotNumber(sock)}\n👑 Owner: +${getBotNumber(sock)}`);
     },
-
-    // 29 - CLEAR CHAT: real delete all messages? Uses chatModify clear
     clearchat: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const target = getTarget(msg, args) || msg.key.remoteJid;
       await sock.chatModify({ clear: { messages: [] } }, target);
       await reply(sock, msg, `🧹 ${B("Chat cleared")}`);
     },
-
-    // 30 - ARCHIVE / UNARCHIVE: real
     archive: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       await sock.chatModify({ archive: true }, msg.key.remoteJid);
@@ -358,8 +364,6 @@ module.exports = {
       await sock.chatModify({ archive: false }, msg.key.remoteJid);
       await reply(sock, msg, `📦 ${I("Chat unarchived")}`);
     },
-
-    // 31 - MUTE CHAT / UNMUTE CHAT
     mutechat: async (sock, msg) => {
       if (!checkOwner(sock, msg)) return;
       await sock.chatModify({ mute: -1 }, msg.key.remoteJid);
@@ -370,12 +374,11 @@ module.exports = {
       await sock.chatModify({ mute: null }, msg.key.remoteJid);
       await reply(sock, msg, `🔊 ${B("Chat unmuted")}`);
     },
-
-    // 32 - MODE: set bot mode public / self (real save to config file)
     mode: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const mode = (args[0] || "").toLowerCase();
       if (!["public", "self", "private"].includes(mode)) return reply(sock, msg, `Usage: .mode public | self | private`);
+      config.mode = mode;
       const cfgPath = path.join(__dirname, "../config.js");
       try {
         let content = fs.readFileSync(cfgPath, "utf8");
@@ -385,8 +388,6 @@ module.exports = {
       } catch {}
       await reply(sock, msg, `✅ ${B("Mode set to:")} ${mode}\n${I("Restart bot to apply")}`);
     },
-
-    // 33 - PREFIX: change prefix (real save)
     setprefix: async (sock, msg, args) => {
       if (!checkOwner(sock, msg)) return;
       const prefix = args[0];
@@ -398,6 +399,35 @@ module.exports = {
         fs.writeFileSync(cfgPath, content);
       } catch {}
       await reply(sock, msg, `✅ ${B("Prefix set to:")} ${prefix}\n${I("Restart bot to apply")}`);
+    },
+
+        // MISSING: setmode alias + setbotname + getpp + logout
+    setmode: async (sock, msg, args) => {
+      if (!checkOwner(sock, msg)) return;
+      const mode = (args[0] || "").toLowerCase();
+      if (!["public", "self", "private"].includes(mode)) return reply(sock, msg, `Usage: .setmode public | private`);
+      config.mode = mode;
+      await reply(sock, msg, `✅ ${B("Mode set to:")} ${mode}`);
+    },
+    getpp: async (sock, msg, args) => {
+      if (!checkOwner(sock, msg)) return;
+      const target = getTarget(msg, args) || msg.key.remoteJid;
+      try {
+        const url = await sock.profilePictureUrl(target, "image");
+        await sock.sendMessage(msg.key.remoteJid, { image: { url }, caption: `PP of +${target.split("@")[0]}` }, { quoted: msg });
+      } catch { await reply(sock, msg, `❌ No PP`); }
+    },
+    setbotname: async (sock, msg, args) => {
+      if (!checkOwner(sock, msg)) return;
+      const name = args.join(" ");
+      if (!name) return reply(sock, msg, `Usage: .setbotname MyBot`);
+      await sock.updateProfileName(name);
+      await reply(sock, msg, `✅ ${B("Bot name:")} ${name}`);
+    },
+    logout: async (sock, msg) => {
+      if (!checkOwner(sock, msg)) return;
+      await reply(sock, msg, `👋 ${B("Logging out...")}`);
+      setTimeout(() => sock.logout(), 1000);
     },
   }
 };
