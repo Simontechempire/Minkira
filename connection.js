@@ -7,7 +7,7 @@ const config = require("./config");
 // FIX 1: Don't call attachAnti(sock) here - sock doesn't exist yet
 let anti = null;
 try { anti = require("./commands/anti.js"); } catch(e) { console.log("anti.js not found, skipping"); }
-const { handleCommand } = require("./commands");
+const { handleCommand } = require("./Commands");
 
 const { setBotProfile, followChannel } = require("./function");
 
