@@ -1,7 +1,9 @@
-// Commands/recovery.js - RECOVERY / VIEWONCE - Real ViewOnce & Deleted Recovery
-const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
+// Commands/recovery.fixed.js - SAME as your recovery.js, but VV download FIXED
+const { downloadMediaMessage } = require("@whiskeysockets/baileys");
+const pino = require("pino");
+const logger = pino({ level: "silent" });
 
-// ===== FANCY FONT KEYBOARD =====
+// ===== FANCY FONT - SAME AS YOURS =====
 function fancy(text, style = "bold") {
   if (!text) return text;
   const dBold = { "0": "𝟎", "1": "𝟏", "2": "𝟐", "3": "𝟑", "4": "𝟒", "5": "𝟓", "6": "𝟔", "7": "𝟕", "8": "𝟖", "9": "𝟗" };
@@ -32,50 +34,58 @@ const D = (t) => fancy(t, "double");
 async function reply(sock, msg, text) {
   await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
 }
+
 function getQuoted(msg) {
   const ctx = msg.message?.extendedTextMessage?.contextInfo;
   if (!ctx?.quotedMessage) return null;
-  return { quotedMessage: ctx.quotedMessage, stanzaId: ctx.stanzaId, participant: ctx.participant };
+  return { quotedMessage: ctx.quotedMessage, stanzaId: ctx.stanzaId, participant: ctx.participant, quotedKey: { remoteJid: msg.key.remoteJid, id: ctx.stanzaId, participant: ctx.participant, fromMe: false } };
 }
-// Extract real inner message from ViewOnce
-function extractViewOnce(quotedMessage) {
-  if (!quotedMessage) return null;
-  if (quotedMessage.viewOnceMessage) return quotedMessage.viewOnceMessage.message;
-  if (quotedMessage.viewOnceMessageV2) return quotedMessage.viewOnceMessageV2.message;
-  if (quotedMessage.viewOnceMessageV2Extension) return quotedMessage.viewOnceMessageV2Extension.message;
-  // Direct
-  if (quotedMessage.imageMessage?.viewOnce) return quotedMessage;
-  if (quotedMessage.videoMessage?.viewOnce) return quotedMessage;
+
+// ===== FIXED DOWNLOAD - WORKING VV METHOD =====
+async function downloadViewOnce(sock, quoted, quotedKey, msgKey) {
+  // quoted = quotedMessage object from contextInfo
+  // Find the ViewOnce wrapper
+  let wrapperType = Object.keys(quoted)[0];
+  let realMsg = null;
+
+  if (wrapperType === "viewOnceMessage" || wrapperType === "viewOnceMessageV2" || wrapperType === "viewOnceMessageV2Extension") {
+    realMsg = quoted[wrapperType]?.message;
+  } else if (quoted.imageMessage?.viewOnce || quoted.videoMessage?.viewOnce || quoted.audioMessage?.viewOnce) {
+    // Direct viewOnce without wrapper
+    realMsg = quoted;
+    wrapperType = "direct";
+  } else {
+    return null;
+  }
+  if (!realMsg) return null;
+
+  const realType = Object.keys(realMsg)[0]; // imageMessage / videoMessage / audioMessage
+  if (!["imageMessage","videoMessage","audioMessage"].includes(realType)) return null;
+
+  // WORKING METHOD: downloadMediaMessage with key + reuploadRequest
+  // Try quoted key first, then msg key - one of them will work
+  const keysToTry = [quotedKey, msgKey];
+  for (const k of keysToTry) {
+    try {
+      const buffer = await downloadMediaMessage(
+        { key: k, message: { [realType]: realMsg[realType] } },
+        "buffer",
+        {},
+        { logger, reuploadRequest: sock.updateMediaMessage }
+      );
+      if (buffer && buffer.length > 0) {
+        return { type: realType === "imageMessage" ? "image" : realType === "videoMessage" ? "video" : "audio", buffer, caption: realMsg[realType].caption || "" };
+      }
+    } catch(e) { console.log("VV download try failed:", e.message); }
+  }
   return null;
 }
-async function downloadFromInner(inner) {
-  if (inner?.imageMessage) {
-    const stream = await downloadContentFromMessage(inner.imageMessage, "image");
-    let buf = Buffer.from([]);
-    for await (const c of stream) buf = Buffer.concat([buf, c]);
-    return { type: "image", buffer: buf, caption: inner.imageMessage.caption || "" };
-  }
-  if (inner?.videoMessage) {
-    const stream = await downloadContentFromMessage(inner.videoMessage, "video");
-    let buf = Buffer.from([]);
-    for await (const c of stream) buf = Buffer.concat([buf, c]);
-    return { type: "video", buffer: buf, caption: inner.videoMessage.caption || "" };
-  }
-  if (inner?.audioMessage) {
-    const stream = await downloadContentFromMessage(inner.audioMessage, "audio");
-    let buf = Buffer.from([]);
-    for await (const c of stream) buf = Buffer.concat([buf, c]);
-    return { type: "audio", buffer: buf };
-  }
-  return null;
-}
+
 async function revealQuoted(sock, msg) {
   const q = getQuoted(msg);
   if (!q) { await reply(sock, msg, `Reply to a ViewOnce with .vv`); return; }
-  const inner = extractViewOnce(q.quotedMessage);
-  if (!inner) { await reply(sock, msg, `❌ ${B("This is not a ViewOnce message")}`); return; }
-  const dl = await downloadFromInner(inner);
-  if (!dl) { await reply(sock, msg, `❌ ${B("Could not download ViewOnce")}`); return; }
+  const dl = await downloadViewOnce(sock, q.quotedMessage, q.quotedKey, msg.key);
+  if (!dl) { await reply(sock, msg, `❌ ${B("This is not a ViewOnce message")} / ${B("Failed to unlock - try again, ViewOnce may have expired")}`); return; }
   if (dl.type === "image") await sock.sendMessage(msg.key.remoteJid, { image: dl.buffer, caption: `👁️ ${S("ViewOnce Revealed")}\n${dl.caption}` }, { quoted: msg });
   else if (dl.type === "video") await sock.sendMessage(msg.key.remoteJid, { video: dl.buffer, caption: `👁️ ${S("ViewOnce Revealed")}\n${dl.caption}` }, { quoted: msg });
   else if (dl.type === "audio") await sock.sendMessage(msg.key.remoteJid, { audio: dl.buffer, mimetype: "audio/mp4", ptt: true }, { quoted: msg });
@@ -84,89 +94,58 @@ async function revealQuoted(sock, msg) {
 module.exports = {
   category: "RECOVERY / VIEWONCE",
   commands: {
-
-    // 1 - VV: main real reveal
     vv: async (sock, msg) => { await revealQuoted(sock, msg); },
-
-    // 2 - VIEWONCE: alias
     viewonce: async (sock, msg) => { await revealQuoted(sock, msg); },
-
-    // 3 - REVEAL: alias
     reveal: async (sock, msg) => { await revealQuoted(sock, msg); },
-
-    // 4 - VV2: alias
     vv2: async (sock, msg) => { await revealQuoted(sock, msg); },
-
-    // 5 - ANTIVV: auto-reveal ViewOnce in this chat - real save to DB, handled by attachRecovery
     antivv: async (sock, msg, args) => {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = require("fs"); const path = require("path");
       const p = path.join(__dirname, "../database/antivv.json");
-      let db = {};
-      try { db = JSON.parse(fs.readFileSync(p)); } catch {}
+      let db = {}; try { db = JSON.parse(fs.readFileSync(p)); } catch {}
       const mode = (args[0] || "on").toLowerCase();
       if (mode === "off") { delete db[msg.key.remoteJid]; fs.writeFileSync(p, JSON.stringify(db, null, 2)); return reply(sock, msg, `❌ ${B("ANTIVV OFF")}`); }
       db[msg.key.remoteJid] = true; fs.writeFileSync(p, JSON.stringify(db, null, 2));
       await reply(sock, msg, `✅ ${B("ANTIVV ON")}\n${I("All ViewOnce in this chat will be auto-revealed")}`);
     },
-
-    // 6 - ANTIVIEWONCE: alias real
     antiviewonce: async (sock, msg, args) => {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = require("fs"); const path = require("path");
       const p = path.join(__dirname, "../database/antivv.json");
-      let db = {};
-      try { db = JSON.parse(fs.readFileSync(p)); } catch {}
+      let db = {}; try { db = JSON.parse(fs.readFileSync(p)); } catch {}
       const mode = (args[0] || "on").toLowerCase();
       if (mode === "off") { delete db[msg.key.remoteJid]; fs.writeFileSync(p, JSON.stringify(db, null, 2)); return reply(sock, msg, `❌ ${B("ANTIVIEWONCE OFF")}`); }
       db[msg.key.remoteJid] = true; fs.writeFileSync(p, JSON.stringify(db, null, 2));
       await reply(sock, msg, `✅ ${B("ANTIVIEWONCE ON")}`);
     },
-
-    // 7 - ANTIDELETE: real - saves deleted messages via attachRecovery
     antidelete: async (sock, msg, args) => {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = require("fs"); const path = require("path");
       const p = path.join(__dirname, "../database/antidelete.json");
-      let db = {};
-      try { db = JSON.parse(fs.readFileSync(p)); } catch {}
+      let db = {}; try { db = JSON.parse(fs.readFileSync(p)); } catch {}
       const mode = (args[0] || "on").toLowerCase();
       if (mode === "off") { delete db[msg.key.remoteJid]; fs.writeFileSync(p, JSON.stringify(db, null, 2)); return reply(sock, msg, `❌ ${B("ANTIDELETE OFF")}`); }
       db[msg.key.remoteJid] = true; fs.writeFileSync(p, JSON.stringify(db, null, 2));
       await reply(sock, msg, `✅ ${B("ANTIDELETE ON")}\n${I("Deleted messages will be recovered in this chat")}`);
     },
-
-    // 8 - ANTIDEL: alias
     antidel: async (sock, msg, args) => {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = require("fs"); const path = require("path");
       const p = path.join(__dirname, "../database/antidelete.json");
-      let db = {};
-      try { db = JSON.parse(fs.readFileSync(p)); } catch {}
+      let db = {}; try { db = JSON.parse(fs.readFileSync(p)); } catch {}
       const mode = (args[0] || "on").toLowerCase();
       if (mode === "off") { delete db[msg.key.remoteJid]; fs.writeFileSync(p, JSON.stringify(db, null, 2)); return reply(sock, msg, `❌ ${B("ANTIDEL OFF")}`); }
       db[msg.key.remoteJid] = true; fs.writeFileSync(p, JSON.stringify(db, null, 2));
       await reply(sock, msg, `✅ ${B("ANTIDEL ON")}`);
     },
-
-    // 9 - RECOVER: show last recovered / deleted messages in this chat (real from store)
     recover: async (sock, msg) => {
       const store = (global.__recovered || []).filter(x => x.jid === msg.key.remoteJid);
       if (!store.length) return reply(sock, msg, `📦 ${I("No recovered messages yet in this chat")}\n${I("Turn on .antidelete on - deleted messages will be saved here")}`);
       const last = store[store.length - 1];
       let out = `📦 ${D("RECOVERED")} (${store.length})\n\n`;
-      store.slice(-5).forEach((r, i) => {
-        out += `${i + 1}. @${r.sender.split("@")[0]} - ${r.type} - ${r.text?.slice(0, 80) || "media"}\n`;
-      });
+      store.slice(-5).forEach((r, i) => { out += `${i + 1}. @${r.sender.split("@")[0]} - ${r.type} - ${r.text?.slice(0, 80) || "media"}\n`; });
       await reply(sock, msg, out);
-      // Resend last media if exists
       if (last?.buffer) {
         if (last.type === "image") await sock.sendMessage(msg.key.remoteJid, { image: Buffer.from(last.buffer), caption: `📦 Recovered from @${last.sender.split("@")[0]}` }, { quoted: msg });
         else if (last.type === "video") await sock.sendMessage(msg.key.remoteJid, { video: Buffer.from(last.buffer), caption: `📦 Recovered` }, { quoted: msg });
       }
     },
-
-    // 10 - DELETED: alias to recover
     deleted: async (sock, msg) => {
       const store = (global.__recovered || []).filter(x => x.jid === msg.key.remoteJid);
       if (!store.length) return reply(sock, msg, `📦 ${I("No deleted messages recovered yet")}`);
@@ -174,22 +153,14 @@ module.exports = {
       store.slice(-10).forEach((r, i) => { out += `${i + 1}. @${r.sender.split("@")[0]}: ${r.text || r.type}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 11 - GETDELETED (alias)
     getdeleted: async (sock, msg) => {
       const store = (global.__recovered || []).filter(x => x.jid === msg.key.remoteJid);
       if (!store.length) return reply(sock, msg, `📦 ${I("No deleted messages")}`);
       const last = store[store.length - 1];
       await reply(sock, msg, `📦 Last deleted from @${last.sender.split("@")[0]}:\n${last.text || last.type}`);
-      if (last?.buffer) {
-        if (last.type === "image") await sock.sendMessage(msg.key.remoteJid, { image: Buffer.from(last.buffer) }, { quoted: msg });
-      }
+      if (last?.buffer) { if (last.type === "image") await sock.sendMessage(msg.key.remoteJid, { image: Buffer.from(last.buffer) }, { quoted: msg }); }
     },
-
-    // 12 - SAVE VV: save ViewOnce to your DM (real - downloads and sends to you)
     savevv: async (sock, msg) => { await revealQuoted(sock, msg); },
-
-    // 13 - VVALL: list all ViewOnce seen in this chat (real from store)
     vvall: async (sock, msg) => {
       const store = (global.__viewonce || []).filter(x => x.jid === msg.key.remoteJid);
       if (!store.length) return reply(sock, msg, `👁️ ${I("No ViewOnce seen yet in this chat")}`);
@@ -197,8 +168,6 @@ module.exports = {
       store.slice(-10).forEach((v, i) => { out += `${i + 1}. @${v.sender.split("@")[0]} - ${v.type} - ${new Date(v.time).toLocaleTimeString()}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 14 - VVLIST (alias)
     vvlist: async (sock, msg) => {
       const store = (global.__viewonce || []).filter(x => x.jid === msg.key.remoteJid);
       if (!store.length) return reply(sock, msg, `👁️ ${I("No ViewOnce yet")}`);
@@ -206,30 +175,23 @@ module.exports = {
       store.slice(-10).forEach((v, i) => { out += `${i + 1}. @${v.sender.split("@")[0]} - ${v.type}\n`; });
       await reply(sock, msg, out);
     },
-
-    // 15 - UNVV: turn off antivv for this chat
     unvv: async (sock, msg) => {
-      const fs = require("fs");
-      const path = require("path");
+      const fs = require("fs"); const path = require("path");
       const p = path.join(__dirname, "../database/antivv.json");
-      let db = {};
-      try { db = JSON.parse(fs.readFileSync(p)); } catch {}
+      let db = {}; try { db = JSON.parse(fs.readFileSync(p)); } catch {}
       delete db[msg.key.remoteJid]; fs.writeFileSync(p, JSON.stringify(db, null, 2));
       await reply(sock, msg, `❌ ${B("ANTIVV OFF")}`);
     },
   }
 };
 
-// ===== SELF HANDLER - SAME PATTERN AS ANTI / STATUS =====
-// In index.js: const r = require("./Commands/recovery.js").attachRecovery(sock);
+// ===== ATTACH - FIXED TO USE downloadMediaMessage =====
 let attached = false;
 function attachRecovery(sock) {
-  if (attached) return;
-  attached = true;
+  if (attached) return; attached = true;
   if (!global.__recovered) global.__recovered = [];
   if (!global.__viewonce) global.__viewonce = [];
   if (!global.__msgStore) global.__msgStore = new Map();
-
   sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const msg of messages) {
       try {
@@ -237,42 +199,31 @@ function attachRecovery(sock) {
         const jid = msg.key.remoteJid;
         const sender = msg.key.participant || msg.key.remoteJid;
         const m = msg.message;
-
-        // Store every message for antidelete recovery (text + media buffer reference)
         global.__msgStore.set(msg.key.id, { jid, sender, message: m, text: m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || "", time: Date.now() });
-
-        // VIEWONCE AUTO-REVEAL
         const inner = m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message;
         if (inner) {
           global.__viewonce.push({ jid, sender, type: inner.imageMessage ? "image" : inner.videoMessage ? "video" : "audio", time: Date.now(), id: msg.key.id });
-          // Check if antivv is ON for this chat
-          const fs = require("fs");
-          const path = require("path");
-          let db = {};
-          try { db = JSON.parse(fs.readFileSync(path.join(__dirname, "../database/antivv.json"))); } catch {}
+          const fs = require("fs"); const path = require("path");
+          let db = {}; try { db = JSON.parse(fs.readFileSync(path.join(__dirname, "../database/antivv.json"))); } catch {}
           if (db[jid]) {
-            const dl = await downloadFromInner(inner);
-            if (dl) {
-              if (dl.type === "image") await sock.sendMessage(jid, { image: dl.buffer, caption: `👁️ ${S("ViewOnce Auto-Revealed")} from @${sender.split("@")[0]}\n${dl.caption}`, mentions: [sender] });
-              else if (dl.type === "video") await sock.sendMessage(jid, { video: dl.buffer, caption: `👁️ ${S("ViewOnce Auto-Revealed")} from @${sender.split("@")[0]}`, mentions: [sender] });
-              else if (dl.type === "audio") await sock.sendMessage(jid, { audio: dl.buffer, mimetype: "audio/mp4", ptt: true }, { quoted: msg });
-            }
+            const realType = Object.keys(inner)[0];
+            try {
+              const buffer = await downloadMediaMessage({ key: msg.key, message: { [realType]: inner[realType] } }, "buffer", {}, { logger, reuploadRequest: sock.updateMediaMessage });
+              if (realType === "imageMessage") await sock.sendMessage(jid, { image: buffer, caption: `👁️ ${S("ViewOnce Auto-Revealed")} from @${sender.split("@")[0]}\n${inner[realType].caption || ""}`, mentions: [sender] });
+              else if (realType === "videoMessage") await sock.sendMessage(jid, { video: buffer, caption: `👁️ ${S("ViewOnce Auto-Revealed")} from @${sender.split("@")[0]}`, mentions: [sender] });
+              else if (realType === "audioMessage") await sock.sendMessage(jid, { audio: buffer, mimetype: "audio/mp4", ptt: true });
+            } catch(e) { console.log("Auto VV failed:", e.message); }
           }
         }
       } catch {}
     }
   });
-
-  // DELETED MESSAGE RECOVERY - real via message store
   sock.ev.on("messages.delete", async ({ keys }) => {
     for (const k of keys) {
       try {
-        const stored = global.__msgStore.get(k.id);
-        if (!stored) continue;
-        const fs = require("fs");
-        const path = require("path");
-        let db = {};
-        try { db = JSON.parse(fs.readFileSync(path.join(__dirname, "../database/antidelete.json"))); } catch {}
+        const stored = global.__msgStore.get(k.id); if (!stored) continue;
+        const fs = require("fs"); const path = require("path");
+        let db = {}; try { db = JSON.parse(fs.readFileSync(path.join(__dirname, "../database/antidelete.json"))); } catch {}
         if (!db[k.remoteJid]) continue;
         global.__recovered.push({ jid: k.remoteJid, sender: stored.sender, type: stored.message.imageMessage ? "image" : stored.message.videoMessage ? "video" : "text", text: stored.text, time: Date.now() });
         await sock.sendMessage(k.remoteJid, { text: `📦 ${B("DELETED MESSAGE RECOVERED")}\nFrom: @${stored.sender.split("@")[0]}\nText: ${stored.text || "(media message - check .recover)"}`, mentions: [stored.sender] });
