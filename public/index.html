@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Minkira Pairing Dashboard</title>
+  <style>
+    body { font-family: system-ui; background: #0f0f0f; color: #fff; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+    .box { background: #1a1a1a; padding: 40px; border-radius: 16px; width: 360px; text-align: center; box-shadow: 0 0 30px rgba(0,255,100,0.1); }
+    h1 { color: #00ff88; margin-bottom: 10px; }
+    input { width: 100%; padding: 14px; border-radius: 8px; border: none; margin: 15px 0; font-size: 16px; background: #2a2a2a; color: #fff; }
+    button { width: 100%; padding: 14px; background: #00ff88; color: #000; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px; }
+    button:hover { background: #00cc6a; }
+    #result { margin-top: 20px; font-size: 18px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>⚡ Minkira</h1>
+    <p>Multi-Device Pairing</p>
+    <input type="text" id="number" placeholder="WhatsApp Number (e.g. 2348071569915)" />
+    <button onclick="generate()">Generate Pairing Code</button>
+    <div id="result"></div>
+  </div>
+
+  <script>
+    async function generate() {
+      const number = document.getElementById("number").value.trim();
+      if (!number) return alert("Enter number");
+      document.getElementById("result").innerHTML = "Generating...";
+
+      const res = await fetch("/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ number })
+      });
+      const data = await res.json();
+
+      if (data.code) {
+        document.getElementById("result").innerHTML = `
+          <b>Pairing Code:</b><br>
+          <span style="font-size:28px;color:#00ff88">${data.code}</span><br><br>
+          Open WhatsApp → Linked Devices → Link with phone number
+        `;
+      } else {
+        document.getElementById("result").innerHTML = data.message || data.error || "Error";
+      }
+    }
+  </script>
+</body>
+  </html>
