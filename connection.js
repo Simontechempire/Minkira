@@ -87,9 +87,17 @@ async function startSession(sessionId = "main") {
       logger: pino({ level: "silent" }),
       browser: Browsers.ubuntu("Chrome"),
       printQRInTerminal: false,
-      markOnlineOnConnect: false,
+      // ===== OFFLINE FIX =====
+      markOnlineOnConnect: true,
       syncFullHistory: false,
-      generateHighQualityLinkPreview: true
+      generateHighQualityLinkPreview: true,
+      keepAliveIntervalMs: 30000,
+      retryRequestDelayMs: 2000,
+      maxMsgRetryCount: 5,
+      getMessage: async (key) => {
+        // needed for Baileys retry - without this WhatsApp drops socket
+        return { conversation: "" };
+      }
     });
     sock._sessionOwner = sessionOwner;
     sock._sessionSudo = sessionSudo;
@@ -101,6 +109,12 @@ async function startSession(sessionId = "main") {
     try { require("./Commands/recovery.fixed.js").attachRecovery(sock); } catch(e) {}
     try { require("./Commands/anticorruption.js").attachAntiCorruption(sock); } catch(e) {}
     try { require("./Commands/antigcstatus.js").attachAntiGcStatus(sock); } catch(e) { console.log("antigcstatus attach failed:", e.message); }
+
+    // ===== OFFLINE FIX: keep-alive presence =====
+    if (sock._keepAlive) clearInterval(sock._keepAlive);
+    sock._keepAlive = setInterval(async () => {
+      try { await sock.sendPresenceUpdate('available'); } catch {}
+    }, 25000);
 
     sock.ev.on("creds.update", saveCreds);
     sock.ev.on("connection.update", async (update) => {
@@ -115,15 +129,24 @@ async function startSession(sessionId = "main") {
           console.log(`👑 [${sessionId}] Bot Owner set to ${realOwner}`);
         }
         sessions.set(sessionId, sock);
+        try { await sock.sendPresenceUpdate('available'); } catch {}
         try { await setBotProfile(sock); await followChannel(sock); } catch (e) { console.log("Post-connect tasks error:", e.message); }
       }
       if (connection === "close") {
         const code = lastDisconnect?.error?.output?.statusCode;
-        const shouldReconnect = code !== DisconnectReason.loggedOut;
+        // ===== OFFLINE FIX: 401 = logged out, others = reconnect =====
+        const shouldReconnect = code !== DisconnectReason.loggedOut && code !== 401;
         console.log(`❌ [${sessionId}] Closed. Code:${code} Reconnect:`, shouldReconnect);
+        if (sock._keepAlive) clearInterval(sock._keepAlive);
         if (sessions.get(sessionId) === sock) sessions.delete(sessionId);
         startingSet.delete(sessionId);
-        if (shouldReconnect) { setTimeout(() => { if (!sessions.has(sessionId)) startSession(sessionId); }, 3000); }
+        if (shouldReconnect) {
+          // backoff: 515 needs a bit longer, else 3s
+          const delay = code === 515 ? 5000 : 3000;
+          setTimeout(() => { if (!sessions.has(sessionId)) startSession(sessionId); }, delay);
+        } else {
+          console.log(`🔒 [${sessionId}] Logged out - need re-pair, not auto-reconnect`);
+        }
       }
     });
 
@@ -248,4 +271,16 @@ app.get("/", (req, res) => {
   app.listen(config.port, () => {
     console.log(`🚀 Dashboard running on http://localhost:${config.port}`);
   });
+  // ===== OFFLINE FIX: auto-restore old sessions on boot =====
+  try {
+    const dirs = await fs.readdir(config.sessionDir);
+    for (const d of dirs) {
+      const full = path.join(config.sessionDir, d);
+      if ((await fs.stat(full)).isDirectory()) {
+        console.log(`🔄 Restoring session: ${d}`);
+        startSession(d).catch(e => console.log("Restore failed", d, e.message));
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    }
+  } catch {}
 })();
