@@ -3,9 +3,9 @@ const { fancy } = require("./function");
 
 function mainMenu(uptime = "Online") {
   return `
-╭━━━━━━━━━━━━━━━━━━━━━━╮
+╭━━━━━━. ━━━━━.   ━━━━╮
 ⚡ ${fancy("YUE YING")} ⚡
-╰━━━━━━━━━━━━━━━━━━━━━━╯
+╰━━━━━. ━━━━━━.   ━━━━╯
 
 ✦
 ${fancy("Faceless")}
@@ -15,28 +15,28 @@ ${fancy("Faceless")}
 │ ⏱️ ${fancy("Uptime")}   : ${fancy(uptime)}
 │ 🔰 ${fancy("Prefix")}   : ${config.prefix}
 │ 🌍 ${fancy("Mode")}     : ${fancy(config.mode)}
-│ 📚 ${fancy("Commands")} : ${fancy("500")}
+│ 📚 ${fancy("Commands")} : ${fancy("200")}
 │ 📂 ${fancy("Categories")}: ${fancy("17")}
 └━━━━━━━━━━━━━━━━━━
 
 ┌─「 📌 ${fancy("COMMAND CATEGORIES")} 」
 │
-│ ⚡ ${fancy("MAIN & BOT")}       ┊ 31
-│ 👥 ${fancy("GROUP")}            ┊ 39
-│ 🛡️ ${fancy("ANTI & PROTECTION")}┊ 11
-│ 📡 ${fancy("STATUS")}           ┊ 11
-│ ♻️ ${fancy("RECOVERY")}         ┊ 4
-│ 🎮 ${fancy("GAMES")}            ┊ 26
-│ 💰 ${fancy("ECONOMY")}          ┊ 14
-│ 📥 ${fancy("DOWNLOADER")}       ┊ 13
-│ 🔄 ${fancy("CONVERTER")}        ┊ 22
-│ 🧰 ${fancy("TOOLS")}            ┊ 93
-│ 🎭 ${fancy("FUN")}              ┊ 98
-│ 🤖 ${fancy("AI")}               ┊ 68
+│ ⚡ ${fancy("MAIN & BOT")}       ┊ 15
+│ 👥 ${fancy("GROUP")}            ┊ 25
+│ 🛡️ ${fancy("ANTI & PROTECTION")}┊ 8
+│ 📡 ${fancy("STATUS")}           ┊ 6
+│ ♻️ ${fancy("RECOVERY")}         ┊ 3
+│ 🎮 ${fancy("GAMES")}            ┊ 18
+│ 💰 ${fancy("ECONOMY")}          ┊ 12
+│ 📥 ${fancy("DOWNLOADER")}       ┊ 10
+│ 🔄 ${fancy("CONVERTER")}        ┊ 12
+│ 🧰 ${fancy("TOOLS")}            ┊ 30
+│ 🎭 ${fancy("FUN")}              ┊ 25
+│ 🤖 ${fancy("AI")}               ┊ 15
 │ 🔤 ${fancy("FONT")}             ┊ 5
-│ 🎬 ${fancy("MEDIA")}            ┊ 9
-│ 🌸 ${fancy("ANIME")}            ┊ 39
-│ 🔎 ${fancy("SEARCH")}           ┊ 15
+│ 🎬 ${fancy("MEDIA")}            ┊ 5
+│ 🌸 ${fancy("ANIME")}            ┊ 5
+│ 🔎 ${fancy("SEARCH")}           ┊ 4
 │ 🖼️ ${fancy("IMAGE")}            ┊ 2
 │
 └━━━━━━━━━━━━━━━━━━
@@ -57,6 +57,8 @@ ${fancy("Faceless")}
       𝙎𝙈𝘼𝙍𝙏 • 𝙁𝘼𝙎𝙏 • 𝙋𝙊𝙒𝙀𝙍𝙁𝙐𝙇
 `.trim();
 }
+
+module.exports = { mainMenu };
 
 // ============================================================
 // ALLMENU - ALL 500 IN ONE PANEL - SAME UI STYLE
