@@ -6,9 +6,7 @@ const fs = require("fs-extra");
 const config = require("./config");
 let anti = null;
 try { anti = require("./Commands/anti.js"); } catch(e) { try { anti = require("./commands/anti.js"); } catch(e2) { console.log("anti.js not found, skipping"); } }
-try { require("./Commands/recovery.fixed.js").attachRecovery(sock); } catch(e) {}
-try { require("./Commands/anticorruption.js").attachAntiCorruption(sock); } catch(e) {}
-try { require("./Commands/antigcstatus.js").attachAntiGcStatus(sock); } catch(e) { console.log("antigcstatus attach failed:", e.message); }
+// FIXED: Removed top-level attachRecovery / anticorruption / antigcstatus - sock did not exist yet, always crashed
 const { handleCommand } = require("./Commands");
 
 const { setBotProfile, followChannel } = require("./function");
@@ -41,7 +39,6 @@ function isMainOwner(sender) {
 function isSessionOwner(sender, sessionId, sock) {
   if (isMainOwner(sender)) return true;
   if (sock && sock._sessionOwner) return cleanNum(sender) === cleanNum(sock._sessionOwner);
-  // Fallback: Bot Owner = sessionId = paired number
   return cleanNum(sender) === cleanNum(sessionId);
 }
 
@@ -51,10 +48,10 @@ function isSudo(sender, sock) {
 }
 
 function getSessionMode(sessionId) {
-  return sessionModes.get(String(sessionId)) || config.mode || "public";
+  return (sessionModes.get(String(sessionId)) || config.mode || "public").toLowerCase();
 }
 function setSessionMode(sessionId, mode) {
-  sessionModes.set(String(sessionId), mode);
+  sessionModes.set(String(sessionId), mode.toLowerCase());
 }
 module.exports._minkira = { getSessionMode, setSessionMode, isMainOwner, isSessionOwner, isSudo, bannedUsers };
 // ===== END =====
@@ -98,13 +95,18 @@ async function startSession(sessionId = "main") {
     sock._sessionSudo = sessionSudo;
     sock._ownerFile = ownerFile;
     sock._sessionId = sessionId;
+
+    // FIXED: Attach all anti modules HERE, after sock exists
     if (anti && anti.attachAnti) { try { anti.attachAnti(sock); } catch(e) { console.log("attachAnti error:", e.message); } }
+    try { require("./Commands/recovery.fixed.js").attachRecovery(sock); } catch(e) {}
+    try { require("./Commands/anticorruption.js").attachAntiCorruption(sock); } catch(e) {}
+    try { require("./Commands/antigcstatus.js").attachAntiGcStatus(sock); } catch(e) { console.log("antigcstatus attach failed:", e.message); }
+
     sock.ev.on("creds.update", saveCreds);
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect } = update;
       if (connection === "open") {
         console.log(`✅ [${sessionId}] Connected as`, sock.user?.id);
-        // FIX: Real Bot Owner = connected WhatsApp number, save it
         const realOwner = cleanNum(sock.user?.id);
         if (realOwner && realOwner !== sessionOwner) {
           sessionOwner = realOwner;
@@ -129,20 +131,13 @@ async function startSession(sessionId = "main") {
       const msg = messages[0];
       if (!msg.message) return;
 
-      // ===== FIX: BOT OWNER REPLY - THE MAIN FIX =====
-      // Bot Owner IS the bot account, so his messages come as fromMe = true
-      // Old code: if (fromMe) return -> ignored Bot Owner forever
-      // New: If fromMe AND sender is Bot Owner / Main Owner, DO NOT ignore, treat as command
       const isFromMe = !!msg.key.fromMe;
-      // Who sent it? If fromMe, sender = bot itself = Bot Owner. If not fromMe, sender = participant / remoteJid
       const sender = isFromMe ? (sock.user?.id || sessionId) : (msg.key.participant || msg.key.remoteJid);
       const senderNum = cleanNum(sender);
       const isBotOwner = isSessionOwner(sender, sessionId, sock);
       const isMain = isMainOwner(sender);
 
-      // Ignore fromMe ONLY if it's NOT Bot Owner / Main Owner (e.g. bot's own auto replies)
       if (isFromMe && !isBotOwner && !isMain) return;
-      // Ignore other bots / status
       if (msg.key.remoteJid === "status@broadcast") return;
 
       const text =
@@ -163,17 +158,23 @@ async function startSession(sessionId = "main") {
 
       const cmd = text.trim().toLowerCase();
       const isGroup = msg.key.remoteJid?.endsWith("@g.us");
+      const mode = getSessionMode(sessionId);
 
-      if (cmd === ".self" || cmd === ".public" || cmd === ".mode self" || cmd === ".mode public") {
-        if (!isBotOwner) return;
-        const mode = cmd.includes("self") ? "self" : "public";
-        setSessionMode(sessionId, mode);
+      // FIXED: .self / .public / .private / .mode all work
+      if (cmd === ".self" || cmd === ".public" || cmd === ".private" || cmd.startsWith(".mode ")) {
+        if (!isBotOwner && !isMain) return;
+        let newMode = "public";
+        if (cmd === ".self" || cmd.includes("self")) newMode = "self";
+        else if (cmd === ".private" || cmd.includes("private")) newMode = "private";
+        else if (cmd === ".public" || cmd.includes("public")) newMode = "public";
+        else return;
+        setSessionMode(sessionId, newMode);
         try {
           const cur = await fs.readJson(ownerFile).catch(() => ({ owner: sessionOwner, sudo: sessionSudo }));
-          cur.mode = mode;
+          cur.mode = newMode;
           await fs.writeJson(ownerFile, cur);
         } catch {}
-        await sock.sendMessage(msg.key.remoteJid, { text: `✅ [${sessionId}] Mode set to ${mode}. This does NOT affect other sessions.` });
+        await sock.sendMessage(msg.key.remoteJid, { text: `✅ [${sessionId}] Mode set to ${newMode}. This does NOT affect other sessions.` });
         return;
       }
       if (cmd.startsWith(".ban ")) {
@@ -191,17 +192,14 @@ async function startSession(sessionId = "main") {
         return;
       }
 
-      // .owner - Bot Owner can check who owns this session
-      if (cmd === ".owner" || cmd === ".myid") {
-        await sock.sendMessage(msg.key.remoteJid, { text: `👑 Bot Owner: ${sock._sessionOwner}\n🛠️ Main Owner: ${(Array.isArray(config.mainOwner) ? config.mainOwner[0] : config.mainOwner) || "Not set"}\n📱 Session: ${sessionId}\nMode: ${getSessionMode(sessionId)}` });
-        return;
-      }
+      // FIXED: Removed .owner / .myid block here - let owner.js handle it, so it uses sock._sessionOwner
 
-      if (getSessionMode(sessionId) === "self" && !isBotOwner) return;
-      if (!isGroup) {
-        const allowedPrivate = isBotOwner || isSudo(sender, sock) || isMain;
-        if (!allowedPrivate) return;
-      }
+      // FIXED: MODE LOGIC - THE MAIN FIX
+      // private / self = only Bot Owner + Sudo + Main Owner, everywhere (group + DM)
+      // public = everyone in group + everyone in DM
+      if ((mode === "self" || mode === "private") && !isBotOwner && !isMain && !isSudo(sender, sock)) return;
+      // In public mode, do NOT block DM. Everyone can use bot in DM + group.
+      // Owner-only commands are still blocked inside owner.js / handleCommand.
 
       await handleCommand(sock, msg, text, sessionId);
     });
