@@ -4,7 +4,9 @@ const express = require("express");
 const path = require("path");
 const fs = require("fs-extra");
 const config = require("./config");
+const anti = require("./Commands/anti.js").attachAnti(sock);
 const { handleCommand } = require("./commands");
+
 const { setBotProfile, followChannel } = require("./function");
 
 const app = express();
