@@ -12,18 +12,47 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
 const sessions = new Map(); // sessionId → sock
-let isStarting = false;
+const startingSet = new Set(); // FIX: per-session lock, not global
+
+// ===== MINKIRA FIX: PER-SESSION CONTROL =====
+// sessionId -> "public" | "self"
+const sessionModes = new Map();
+const bannedUsers = new Set((config.bannedNumbers || []).map(n => String(n).replace(/[^0-9]/g, "")));
+
+function cleanNum(id) {
+  return String(id || "").split("@")[0].replace(/[^0-9]/g, "");
+}
+
+function isMainOwner(sender) {
+  const num = cleanNum(sender);
+  const mains = config.mainOwner || config.ownerNumber || config.owner || [];
+  const list = Array.isArray(mains) ? mains : [mains];
+  return list.some(n => cleanNum(n) === num);
+}
+
+function isSessionOwner(sender, sessionId) {
+  if (isMainOwner(sender)) return true;
+  return cleanNum(sender) === cleanNum(sessionId);
+}
+
+function getSessionMode(sessionId) {
+  return sessionModes.get(String(sessionId)) || config.mode || "public";
+}
+function setSessionMode(sessionId, mode) {
+  sessionModes.set(String(sessionId), mode);
+}
+// Export for commands.js to use for .self / .public / .ban
+module.exports._minkira = { getSessionMode, setSessionMode, isMainOwner, isSessionOwner, bannedUsers };
+// ===== END FIX =====
 
 async function startSession(sessionId = "main") {
   if (sessions.has(sessionId)) return sessions.get(sessionId);
 
-  if (isStarting) {
-    // Wait if another session is starting
-    while (isStarting) await new Promise(r => setTimeout(r, 400));
-    if (sessions.has(sessionId)) return sessions.get(sessionId);
-  }
+  // FIX: wait only for THIS session, not all sessions
+  while (startingSet.has(sessionId)) await new Promise(r => setTimeout(r, 400));
+  if (sessions.has(sessionId)) return sessions.get(sessionId);
 
-  isStarting = true;
+  startingSet.add(sessionId);
 
   try {
     const sessionPath = path.join(config.sessionDir, sessionId);
@@ -52,7 +81,6 @@ async function startSession(sessionId = "main") {
         console.log(`✅ [${sessionId}] Connected as`, sock.user?.id);
         sessions.set(sessionId, sock);
 
-        // Set profile picture + follow channel only once
         try {
           await setBotProfile(sock);
           await followChannel(sock);
@@ -84,7 +112,6 @@ async function startSession(sessionId = "main") {
         msg.message.imageMessage?.caption ||
         "";
 
-      // Prevent reply loops
       if (
         text.startsWith("❌") ||
         text.startsWith("⏳") ||
@@ -93,24 +120,65 @@ async function startSession(sessionId = "main") {
         text.startsWith("Order Complete")
       ) return;
 
+      // ===== MINKIRA FIX: CHECK BEFORE HANDLE =====
+      const sender = msg.key.participant || msg.key.remoteJid;
+      const senderNum = cleanNum(sender);
+
+      // 1. Banned by Main Owner - cannot use ANY session, except Main Owner himself
+      if (bannedUsers.has(senderNum) && !isMainOwner(sender)) return;
+
+      // 2. Handle .self / .public / .ban / .unban here, per-session, before normal commands
+      const cmd = text.trim().toLowerCase();
+      const isGroup = msg.key.remoteJid?.endsWith("@g.us");
+
+      // .self / .public - only Session Owner or Main Owner, only affects THIS session
+      if (cmd === ".self" || cmd === ".public" || cmd === ".mode self" || cmd === ".mode public") {
+        if (!isSessionOwner(sender, sessionId)) return;
+        const mode = cmd.includes("self") ? "self" : "public";
+        setSessionMode(sessionId, mode);
+        await sock.sendMessage(msg.key.remoteJid, { text: `✅ [${sessionId}] Mode set to ${mode}. This does NOT affect other sessions.` });
+        return;
+      }
+
+      // .ban <number> - ONLY Main Owner, bans from ALL sessions
+      if (cmd.startsWith(".ban ")) {
+        if (!isMainOwner(sender)) return;
+        const target = cleanNum(cmd.split(" ")[1]);
+        if (target) bannedUsers.add(target);
+        await sock.sendMessage(msg.key.remoteJid, { text: `✅ Banned ${target} from MINKIRA (all sessions)` });
+        return;
+      }
+
+      // .unban <number> - ONLY Main Owner
+      if (cmd.startsWith(".unban ")) {
+        if (!isMainOwner(sender)) return;
+        const target = cleanNum(cmd.split(" ")[1]);
+        if (target) bannedUsers.delete(target);
+        await sock.sendMessage(msg.key.remoteJid, { text: `✅ Unbanned ${target}` });
+        return;
+      }
+
+      // 3. If THIS session is in self mode, only Session Owner / Main Owner can use it
+      if (getSessionMode(sessionId) === "self" && !isSessionOwner(sender, sessionId)) return;
+      // ===== END FIX =====
+
       await handleCommand(sock, msg, text, sessionId);
     });
 
-    // Give the socket a moment to initialize
     await new Promise(r => setTimeout(r, 1500));
 
     sessions.set(sessionId, sock);
-    isStarting = false;
+    startingSet.delete(sessionId);
     return sock;
 
   } catch (err) {
-    isStarting = false;
+    startingSet.delete(sessionId);
     console.error("startSession error:", err.message);
     throw err;
   }
 }
 
-// ========== PAIRING ENDPOINT (Reliable method) ==========
+// ========== PAIRING ENDPOINT ==========
 app.post("/pair", async (req, res) => {
   try {
     const number = (req.body.number || "").replace(/[^0-9]/g, "");
@@ -118,13 +186,11 @@ app.post("/pair", async (req, res) => {
 
     const sessionId = number;
 
-    // Start or get existing session
     let sock = sessions.get(sessionId);
     if (!sock) {
       sock = await startSession(sessionId);
     }
 
-    // Wait a bit more to make sure socket is ready
     await new Promise(r => setTimeout(r, 2000));
 
     if (!sock.authState.creds.registered) {
@@ -147,10 +213,6 @@ app.get("/", (req, res) => {
 // Start
 (async () => {
   await fs.ensureDir(config.sessionDir);
-
-  // Optional: start main session automatically
-  // await startSession("main");
-
   app.listen(config.port, () => {
     console.log(`🚀 Dashboard running on http://localhost:${config.port}`);
   });
