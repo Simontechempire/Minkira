@@ -6,6 +6,7 @@ const fs = require("fs-extra");
 const config = require("./config");
 let anti = null;
 try { anti = require("./Commands/anti.js"); } catch(e) { try { anti = require("./commands/anti.js"); } catch(e2) { console.log("anti.js not found, skipping"); } }
+try { require("./Commands/recovery.fixed.js").attachRecovery(sock); } catch(e) {}
 const { handleCommand } = require("./Commands");
 
 const { setBotProfile, followChannel } = require("./function");
