@@ -1,18 +1,31 @@
-// Commands/boomspam.js - ONE FILE - .boom + .spam + .hidetag - ANY NUMBER
+// Commands/boomspam.js - ONE FILE - .boom + .spam + .hidetag - ONLY BOT OWNER (paired person)
+const config = require("../config");
+
 async function reply(sock, msg, text) {
   await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
+}
+
+function cleanNum(jid) { return String(jid || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, ""); }
+
+// ONLY Bot Owner = person who paired this session. NOT group admin, NOT public, NOT sudo.
+function isBotOwner(sock, msg) {
+  if (msg.key.fromMe) return true;
+  const sender = cleanNum(msg.key.participant || msg.key.remoteJid || "");
+  if (!sender) return false;
+  if (sock) {
+    if (sock._sessionOwner && cleanNum(sock._sessionOwner) === sender) return true;
+    if (sock._sessionId && cleanNum(sock._sessionId) === sender) return true;
+    if (sock.user?.id && cleanNum(sock.user.id) === sender) return true;
+  }
+  return false;
 }
 
 async function doBoomSpam(sock, msg, args) {
   const jid = msg.key.remoteJid;
   if (!jid.endsWith("@g.us")) return reply(sock, msg, "❌ Use in group");
 
-  const sender = msg.key.participant || msg.key.remoteJid;
-  try {
-    const meta = await sock.groupMetadata(jid);
-    const me = meta.participants.find(p => p.id === sender);
-    if (!me?.admin) return reply(sock, msg, "❌ Only admin can use this");
-  } catch {}
+  // REMOVED group admin check. REPLACED with Bot Owner only.
+  if (!isBotOwner(sock, msg)) return reply(sock, msg, "❌ Only Bot Owner can use this");
 
   // .boom 100 hello OR .spam 50 hello - ANY NUMBER
   const count = parseInt(args[0]);
@@ -35,12 +48,8 @@ async function doHidetag(sock, msg, args) {
   const jid = msg.key.remoteJid;
   if (!jid.endsWith("@g.us")) return reply(sock, msg, "❌ Use in group");
 
-  const sender = msg.key.participant || msg.key.remoteJid;
-  try {
-    const meta = await sock.groupMetadata(jid);
-    const me = meta.participants.find(p => p.id === sender);
-    if (!me?.admin) return reply(sock, msg, "❌ Only admin can use .hidetag");
-  } catch {}
+  // REMOVED group admin check. REPLACED with Bot Owner only.
+  if (!isBotOwner(sock, msg)) return reply(sock, msg, "❌ Only Bot Owner can use .hidetag");
 
   // .hidetag hello everyone - 1x message, tags all hidden
   const text = args.join(" ");
