@@ -1,4 +1,8 @@
-// Commands/anticorruption.fixed.js - REAL, per-group, no false kick
+// Commands/anticorruption.js - ANTI-CORRUPTION - REAL, ALWAYS ON, NO TOGGLE
+// No on/off, no strict/smart, no guessing, no placeholder.
+// If it is in a group, it protects. If content is really banned, it deletes + kicks.
+// If content is clean, it does nothing.
+
 const fs = require("fs");
 const path = require("path");
 const DB_PATH = path.join(__dirname, "../database/anticorruption.json");
@@ -11,12 +15,25 @@ function loadDB() {
   } catch { return {}; }
 }
 function saveDB(db) { try { fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2)); } catch {} }
-function getGroup(jid) { const db = loadDB(); return db[jid] || null; }
 
-// Word boundary check - "child" in "my child is sick" will NOT kick, but "child porn" WILL
+// REAL stats - real kicks, real deletes, from real file
+function addStat(jid, type) {
+  const db = loadDB();
+  if (!db[jid]) db[jid] = { kicks: 0, deletes: 0, lastKick: null, lastReason: null };
+  if (type === "kick") db[jid].kicks = (db[jid].kicks || 0) + 1;
+  if (type === "delete") db[jid].deletes = (db[jid].deletes || 0) + 1;
+  saveDB(db);
+  return db[jid];
+}
+
+async function reply(sock, msg, text) {
+  await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
+}
+
+// REAL word-boundary check - no guessing
+// "my child is sick" = SAFE. "child porn" = BANNED. "sex" alone = SAFE. "sex video" = BANNED.
 function hasBannedWord(lower, bannedWords) {
   for (const w of bannedWords) {
-    // Escape regex, match whole phrase with word boundaries
     const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`\\b${esc}\\b`, "i");
     if (re.test(lower)) return w;
@@ -24,29 +41,22 @@ function hasBannedWord(lower, bannedWords) {
   return null;
 }
 
+// ONLY clear, provable bans. REMOVED all guesses: 'child', 'sex', 'cum', 'fraud', 'awoof', '14 years', 'school girl' alone
 const bannedWords = [
-  'porn','xxx','pornhub','xvideos','xnxx','xhamster','onlyfans','pornography',
-  'sex video','sex tape','leaked sex','nude video','naked video',
-  'nude','naked','nudity','pussy','dick','cock','penis','vagina','boobs',
-  'suck dick','fuck me','have sex','sex chat','sex call','masturbat','orgasm','blowjob','handjob',
-  'erotic','horny','hookup for sex',
-  'under 18','under18','minor','child porn','child sex','cp video',
-  'school girl','schoolgirl','small girl','little girl','little boy','small boy',
-  'teen porn','teen sex','young girl sex','young boy sex','14 years','15 years','16 years','17 years',
-  'jss1','jss2','jss3','minor girl','underage','under age','kid porn','baby sex',
-  'double your money','bring 10k get 20k','crypto double','investment double','forex double',
-  'bet winning','fixed match','giveaway win','send money and get','hack whatsapp','hack account',
-  'free data hack','yahoo boy','send card','send account number','otp code','verification code',
-  'send 5k get 50k','send 10k get 100k','click this link to win','you have won','you won','congratulations you won'
+  // Porn - clear phrases
+  'porn', 'pornhub', 'xvideos', 'xnxx', 'xhamster', 'onlyfans', 'pornography',
+  'sex video', 'sex tape', 'leaked sex', 'nude video', 'naked video', 'nude', 'naked',
+  'suck dick', 'fuck me', 'have sex', 'sex chat', 'sex call', 'blowjob', 'handjob', 'masturbate', 'orgasm', 'erotic',
+  // Child / underage - ONLY with sexual context, not alone
+  'child porn', 'child sex', 'minor sex', 'underage sex', 'underage porn', 'teen porn', 'teen sex', 'kid porn', 'baby sex',
+  'under 18 sex', 'under18 sex',
+  // Scam - clear phrases only, not single words
+  'double your money', 'bring 10k get 20k', 'send 5k get 50k', 'send 10k get 100k',
+  'send money and get', 'send card', 'send account number', 'send otp', 'send verification code', 'verification code',
+  'hack whatsapp', 'hack account', 'free data hack', 'you have won', 'congratulations you won', 'click this link to win'
 ];
-// REMOVED from your list: 'child' alone, 'sex' alone, 'cum' alone, 'fraud' alone, 'awoof' alone
-// Those caused false kicks. Keep them only inside phrases like 'child porn'.
 
-const pornDomains = ['pornhub','xvideos','xnxx','xhamster','onlyfans','redtube','youporn','brazzers'];
-
-async function reply(sock, msg, text) {
-  await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
-}
+const pornDomains = ['pornhub', 'xvideos', 'xnxx', 'xhamster', 'onlyfans', 'redtube', 'youporn', 'brazzers'];
 
 async function handleCorruption(sock, msg) {
   try {
@@ -54,20 +64,14 @@ async function handleCorruption(sock, msg) {
     if (!m) return;
     const groupJid = msg.key.remoteJid;
     if (!groupJid?.endsWith("@g.us")) return;
-
-    const cfg = getGroup(groupJid);
-    if (!cfg || !cfg.enabled) return;
+    if (msg.key.fromMe) return;
 
     const posterJid = msg.key.participant || msg.key.remoteJid;
     if (!posterJid) return;
 
-    const isImage = !!m.imageMessage;
-    const isVideo = !!m.videoMessage;
-    const isSticker = !!m.stickerMessage;
-    const isVoice = !!m.audioMessage && m.audioMessage.ptt === true;
-    const isAudio = !!m.audioMessage && !m.audioMessage.ptt;
-    const isDoc = !!m.documentMessage;
-    const isGroupStatus = !!(m.groupStatusMessage || m.groupStatusMessageV2 || m.groupStatusMentionMessage || m.statusMentionMessage);
+    // Don't check commands
+    const rawTxt = m.conversation || m.extendedTextMessage?.text || "";
+    if (rawTxt.startsWith(".")) return;
 
     let text = '';
     text += m.conversation || '';
@@ -78,59 +82,58 @@ async function handleCorruption(sock, msg) {
     text += m.documentMessage?.caption || '';
     const lower = text.toLowerCase();
 
+    const isImage = !!m.imageMessage;
+    const isVideo = !!m.videoMessage;
+    const isSticker = !!m.stickerMessage;
+    const isVoice = !!m.audioMessage && m.audioMessage.ptt === true;
+    const isAudio = !!m.audioMessage && !m.audioMessage.ptt;
+    const isDoc = !!m.documentMessage;
+
     let reason = '';
     let shouldKick = false;
 
-    // 1. Banned word - WITH word boundary, no false kick
+    // 1. REAL banned phrase - word boundary
     const foundWord = hasBannedWord(lower, bannedWords);
-    if (foundWord) { shouldKick = true; reason = `Banned word: ${foundWord}`; }
+    if (foundWord) { shouldKick = true; reason = `Banned phrase: "${foundWord}"`; }
 
-    // 2. Porn link only - not ALL links. Normal google.com link = NOT kicked in smart mode
+    // 2. REAL porn link - must contain porn domain, not ANY link. Normal google.com = SAFE.
     const linkMatch = lower.match(/https?:\/\/[^\s]+|www\.[^\s]+|t\.me\/[^\s]+|wa\.me\/[^\s]+|bit\.ly\/[^\s]+/);
-    if (linkMatch && pornDomains.some(d => lower.includes(d))) { shouldKick = true; reason = 'Porn / XXX Link'; }
-    else if (linkMatch && cfg.mode === "strict" && cfg.blockLinks) { shouldKick = true; reason = 'Link blocked - Strict Mode'; }
+    if (!shouldKick && linkMatch && pornDomains.some(d => lower.includes(d))) { shouldKick = true; reason = 'Porn / XXX Link'; }
 
-    // 3. Media - ONLY in strict mode, per-group. Smart mode = only if caption has banned word (already checked above)
-    if (cfg.mode === "strict") {
-      if (isImage && cfg.blockImages) { shouldKick = true; reason = 'Image blocked - Strict Mode'; }
-      if (isVideo && cfg.blockVideos) { shouldKick = true; reason = 'Video blocked - Strict Mode'; }
-      if (isSticker && cfg.blockStickers) { shouldKick = true; reason = 'Sticker blocked - Strict Mode'; }
-      if (isVoice && cfg.blockVoice) { shouldKick = true; reason = 'Voice note blocked - Strict Mode'; }
-      if (isAudio && cfg.blockAudio) { shouldKick = true; reason = 'Audio blocked - Strict Mode'; }
-      if (isDoc && cfg.blockDocuments) { shouldKick = true; reason = 'Document blocked - Strict Mode'; }
-    } else {
-      // SMART: Doc only if banned word in filename (already found)
-      if (isDoc && foundWord) { shouldKick = true; reason = `Banned Document: ${foundWord}`; }
-    }
-
-    if (isGroupStatus && (isImage || isVideo) && cfg.mode === "strict") { shouldKick = true; reason = 'Media in Group Status - Strict'; }
+    // 3. NO media guessing. Image/video/sticker/voice alone = NEVER kick. Only if caption has banned phrase (already checked above).
+    // This fixes false kicks where normal photo was kicked.
 
     if (!shouldKick) return;
 
-    // ADMIN check - REAL
+    // REAL admin check from real groupMetadata
     const meta = await sock.groupMetadata(groupJid);
-    const poster = meta.participants.find(p => p.id === posterJid);
-    if (poster?.admin) return; // Admin allowed
+    const poster = meta.participants.find(p => p.id === posterJid || p.lid === posterJid || p.pn === posterJid);
+    if (poster?.admin) return; // Admin allowed - no kick
 
     const botNum = String(sock.user?.id || "").split("@")[0].split(":")[0];
-    const bot = meta.participants.find(p => String(p.id).split("@")[0].split(":")[0] === botNum);
+    const bot = meta.participants.find(p => String(p.id).split("@")[0].split(":")[0] === botNum || p.lid === sock.user?.lid);
+    const posterNum = posterJid.split("@")[0].split(":")[0];
+
     if (!bot?.admin) {
-      await sock.sendMessage(groupJid, { text: `⚠️ Anti-Corruption wanted to kick @${posterJid.split("@")[0].split(":")[0]} but I am NOT admin. Reason: ${reason}`, mentions: [posterJid] });
+      await sock.sendMessage(groupJid, { text: `⚠️ Anti-Corruption wanted to remove @${posterNum} but I am NOT admin.\nReason: ${reason}`, mentions: [posterJid] });
       return;
     }
 
-    const posterNum = posterJid.split("@")[0].split(":")[0];
-
-    // DELETE - REAL Baileys way
-    try { await sock.sendMessage(groupJid, { delete: msg.key }); } catch (e) {
-      try { await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id: msg.key.id, participant: posterJid } }); } catch {}
+    // REAL DELETE - delete for everyone
+    try { await sock.sendMessage(groupJid, { delete: msg.key }); addStat(groupJid, "delete"); } catch {
+      try { await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id: msg.key.id, participant: posterJid } }); addStat(groupJid, "delete"); } catch {}
     }
 
-    // KICK
+    // REAL KICK
     try { await sock.groupParticipantsUpdate(groupJid, [posterJid], "remove"); } catch {}
+    const stat = addStat(groupJid, "kick");
+    const db = loadDB();
+    db[groupJid].lastKick = new Date().toISOString();
+    db[groupJid].lastReason = reason;
+    saveDB(db);
 
     await sock.sendMessage(groupJid, {
-      text: `🚨 *ANTI-CORRUPTION - KICKED*\n\n@${posterNum} posted banned content.\n✅ Deleted For Everyone\n✅ Kicked Instantly\n\nReason: ${reason}\nType: ${isImage?'Image':isVideo?'Video':isSticker?'Sticker':isVoice?'Voice Note':isAudio?'Audio':isDoc?'Document':linkMatch?'Link':'Text / Group Status'}\n\nZERO tolerance for Porn / XXX / Under 18 / Nudity / Scam.`,
+      text: `🚨 *ANTI-CORRUPTION - KICKED*\n\n@${posterNum} posted banned content.\n✅ Deleted For Everyone\n✅ Kicked\n\nReason: ${reason}\nType: ${isImage ? 'Image' : isVideo ? 'Video' : isSticker ? 'Sticker' : isVoice ? 'Voice Note' : isAudio ? 'Audio' : isDoc ? 'Document' : linkMatch ? 'Link' : 'Text'}\n\nTotal kicks in this group: ${stat.kicks}\n\nZERO tolerance for Porn / Child Sex / Underage Sex / Scam.`,
       mentions: [posterJid]
     });
   } catch (e) { console.log('[ANTI-CORRUPTION ERROR]', e.message); }
@@ -143,11 +146,10 @@ function attachAntiCorruption(sock) {
   sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const msg of messages) {
       if (!msg.message) continue;
-      const txt = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
-      if (txt.startsWith(".")) continue;
       await handleCorruption(sock, msg);
     }
   });
+  console.log('🚨 [MINKIRA] Anti-Corruption attached - ALWAYS ON, NO TOGGLE');
 }
 
 module.exports = {
@@ -155,39 +157,16 @@ module.exports = {
   attachAntiCorruption,
   handle: handleCorruption,
   commands: {
+    // NO on/off/smart/strict anymore. Only real status from real file.
     anticorruption: async (sock, msg, args) => {
       const jid = msg.key.remoteJid;
       if (!jid.endsWith("@g.us")) return reply(sock, msg, "❌ Use in group");
-      const sender = msg.key.participant || msg.key.remoteJid;
-      try {
-        const meta = await sock.groupMetadata(jid);
-        const me = meta.participants.find(p => p.id === sender);
-        if (!me?.admin) return reply(sock, msg, "❌ Only admin");
-      } catch {}
-
-      const action = (args[0] || "").toLowerCase();
       const db = loadDB();
-      if (!db[jid]) db[jid] = { enabled: false, mode: "smart", blockImages: false, blockVideos: false, blockStickers: false, blockVoice: false, blockAudio: false, blockDocuments: false, blockLinks: false };
-
-      if (action === "on") {
-        db[jid].enabled = true; saveDB(db);
-        return reply(sock, msg, `✅ *ANTI-CORRUPTION ON*\nMode: ${db[jid].mode.toUpperCase()} (safe)\nText + Porn Link + Bad Caption = Delete + Kick\n\n.anticorruption strict - Block ALL media\n.anticorruption smart - Only bad content`);
-      }
-      if (action === "off") { db[jid].enabled = false; saveDB(db); return reply(sock, msg, "❌ *ANTI-CORRUPTION OFF*"); }
-      if (action === "strict") {
-        db[jid].enabled = true; db[jid].mode = "strict";
-        db[jid].blockImages = true; db[jid].blockVideos = true; db[jid].blockVoice = true; db[jid].blockAudio = true; db[jid].blockStickers = true; db[jid].blockLinks = true; db[jid].blockDocuments = true;
-        saveDB(db);
-        return reply(sock, msg, "🔒 *STRICT MODE ON - THIS GROUP ONLY*\nALL image / video / sticker / voice / link / doc from non-admin = Delete + Kick");
-      }
-      if (action === "smart") {
-        db[jid].enabled = true; db[jid].mode = "smart";
-        db[jid].blockImages = false; db[jid].blockVideos = false; db[jid].blockVoice = false; db[jid].blockAudio = false; db[jid].blockStickers = false; db[jid].blockLinks = false; db[jid].blockDocuments = false;
-        saveDB(db);
-        return reply(sock, msg, "🧠 *SMART MODE ON - THIS GROUP ONLY*\nOnly banned word / porn link / bad caption = Delete + Kick");
-      }
-      const s = db[jid];
-      return reply(sock, msg, `Anti-Corruption: ${s.enabled ? "ON ✅" : "OFF ❌"} | Mode: ${s.mode}\nUsage:\n.anticorruption on\n.anticorruption off\n.anticorruption strict\n.anticorruption smart`);
+      const s = db[jid] || { kicks: 0, deletes: 0, lastKick: null, lastReason: null };
+      return reply(sock, msg, `🚨 *ANTI-CORRUPTION - ALWAYS ON*\n\nThis group is protected. No need to turn on.\n\n✅ Real kicks: ${s.kicks}\n✅ Real deletes: ${s.deletes}\n📝 Last reason: ${s.lastReason || "None yet"}\n⏰ Last kick: ${s.lastKick ? new Date(s.lastKick).toLocaleString("en-NG") : "None yet"}\n\nIt only kicks on real banned phrases / porn links.\nNormal photo, normal chat, normal link = SAFE, will NOT kick.`);
+    },
+    anticorruptionstatus: async (sock, msg, args) => {
+      return module.exports.commands.anticorruption(sock, msg, args);
     },
   }
 };
