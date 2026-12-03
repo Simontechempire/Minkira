@@ -8,7 +8,7 @@ let anti = null;
 try { anti = require("./Commands/anti.js"); } catch(e) { try { anti = require("./commands/anti.js"); } catch(e2) { console.log("anti.js not found, skipping"); } }
 // FIXED: Removed top-level attachRecovery / anticorruption / antigcstatus - sock did not exist yet, always crashed
 const { handleCommand } = require("./Commands");
-const { handleCommand } = require("./plugins");
+
 
 const { setBotProfile, followChannel } = require("./function");
 
