@@ -29,6 +29,62 @@ function cleanNum(id) {
   return String(id || "").split("@")[0].replace(/[^0-9]/g, "");
 }
 
+// ===== FIX: LID vs JID - OWNER FAIL ON MULTI-DEVICE - START =====
+// WhatsApp multi-device sends owner sometimes as @lid, sometimes as @s.whatsapp.net
+// Baileys puts the real JID in participantAlt / remoteJidAlt when participant is LID
+// We must resolve to real JID first, else owner check fails
+function resolveSender(msg, sock) {
+  if (!msg || !msg.key) return null;
+  // 1. If sender is LID, use Alt (real JID) if available
+  const participant = msg.key.participant;
+  const participantAlt = msg.key.participantAlt;
+  const remoteJid = msg.key.remoteJid;
+  const remoteJidAlt = msg.key.remoteJidAlt;
+
+  // Group message: participant is sender
+  if (participant) {
+    if (String(participant).endsWith("@lid") && participantAlt) return participantAlt;
+    if (String(participant).endsWith("@lid")) {
+      // No Alt - try to find mapped JID from sock
+      if (sock && sock._lidToJid && sock._lidToJid.get(participant)) return sock._lidToJid.get(participant);
+      // Check if this LID is owner LID
+      if (sock && sock._ownerLid && String(participant) === String(sock._ownerLid)) return sock._sessionOwnerJid || sock._sessionOwner;
+      return participant; // keep LID, will be checked via _ownerLid below
+    }
+    return participant;
+  }
+  // DM message: remoteJid is sender
+  if (remoteJid) {
+    if (String(remoteJid).endsWith("@lid") && remoteJidAlt) return remoteJidAlt;
+    if (String(remoteJid).endsWith("@lid") && sock && sock._lidToJid) {
+      return sock._lidToJid.get(remoteJid) || remoteJid;
+    }
+    return remoteJid;
+  }
+  return null;
+}
+
+function isLid(id) {
+  return String(id || "").endsWith("@lid");
+}
+// Check if a sender (JID or LID) matches a stored owner (JID or LID)
+function matchesOwner(sender, ownerStored, sock) {
+  if (!sender || !ownerStored) return false;
+  const sNum = cleanNum(sender);
+  const oNum = cleanNum(ownerStored);
+  if (sNum && oNum && sNum === oNum) return true;
+  // If sender is LID, check against sock owner LID
+  if (sock && sock._ownerLid && String(sender) === String(sock._ownerLid)) return true;
+  if (sock && sock._ownerLid && cleanNum(sock._ownerLid) === sNum) return true;
+  // If ownerStored is LID, check mapping
+  if (sock && sock._lidToJid) {
+    const mapped = sock._lidToJid.get(String(sender));
+    if (mapped && cleanNum(mapped) === oNum) return true;
+  }
+  return false;
+}
+// ===== FIX: LID vs JID - END =====
+
 function isMainOwner(sender) {
   const num = cleanNum(sender);
   const mains = config.mainOwner || config.ownerNumber || config.owner || [];
@@ -38,7 +94,9 @@ function isMainOwner(sender) {
 
 function isSessionOwner(sender, sessionId, sock) {
   if (isMainOwner(sender)) return true;
-  if (sock && sock._sessionOwner) return cleanNum(sender) === cleanNum(sock._sessionOwner);
+  // FIX: check LID too
+  if (sock && sock._ownerLid && (String(sender) === String(sock._ownerLid) || cleanNum(sender) === cleanNum(sock._ownerLid))) return true;
+  if (sock && sock._sessionOwner) return matchesOwner(sender, sock._sessionOwner, sock) || cleanNum(sender) === cleanNum(sock._sessionOwner);
   return cleanNum(sender) === cleanNum(sessionId);
 }
 
@@ -107,6 +165,10 @@ async function startSession(sessionId = "main") {
     sock._sessionSudo = sessionSudo;
     sock._ownerFile = ownerFile;
     sock._sessionId = sessionId;
+    // FIX: LID map for this session
+    sock._lidToJid = new Map();
+    sock._ownerLid = null;
+    sock._sessionOwnerJid = sessionOwner.includes("@") ? sessionOwner : sessionOwner + "@s.whatsapp.net";
 
     // FIXED: Attach all anti modules HERE, after sock exists
     if (anti && anti.attachAnti) { try { anti.attachAnti(sock); } catch(e) { console.log("attachAnti error:", e.message); } }
@@ -126,7 +188,15 @@ async function startSession(sessionId = "main") {
       if (connection === "open") {
         console.log(`✅ [${sessionId}] Connected as`, sock.user?.id);
         const realOwner = cleanNum(sock.user?.id);
-        if (realOwner && realOwner !== sessionOwner) {
+        // FIX: sock.user.id can be LID on multi-device - save both JID and LID
+        if (sock.user?.id && String(sock.user.id).endsWith("@lid")) {
+          sock._ownerLid = sock.user.id;
+          // Try to get real JID from alt if Baileys provides it
+          if (sock.user?.jid) sock._sessionOwnerJid = sock.user.jid;
+        } else if (realOwner) {
+          sock._sessionOwnerJid = sock.user.id;
+        }
+        if (realOwner && realOwner !== sessionOwner && !String(sock.user?.id).endsWith("@lid")) {
           sessionOwner = realOwner;
           sock._sessionOwner = realOwner;
           try { await fs.writeJson(ownerFile, { owner: realOwner, sudo: sessionSudo, mode: getSessionMode(sessionId), pairedAt: Date.now() }); } catch {}
@@ -159,10 +229,28 @@ async function startSession(sessionId = "main") {
       if (!msg.message) return;
 
       const isFromMe = !!msg.key.fromMe;
-      const sender = isFromMe ? (sock.user?.id || sessionId) : (msg.key.participant || msg.key.remoteJid);
-      const senderNum = cleanNum(sender);
-      const isBotOwner = isSessionOwner(sender, sessionId, sock);
-      const isMain = isMainOwner(sender);
+      // ===== FIX: OWNER JID FAIL - USE resolveSender, NOT raw participant =====
+      // This is the ONLY change in this handler - bot now responds to BOTH owner + others
+      // Learn LID -> JID mapping for future messages
+      if (msg.key.participant && msg.key.participantAlt) {
+        sock._lidToJid.set(msg.key.participant, msg.key.participantAlt);
+      }
+      if (msg.key.remoteJid && msg.key.remoteJidAlt) {
+        sock._lidToJid.set(msg.key.remoteJid, msg.key.remoteJidAlt);
+      }
+      // If message is from owner LID, remember it
+      if (isFromMe && msg.key.participant && String(msg.key.participant).endsWith("@lid")) {
+        sock._ownerLid = msg.key.participant;
+      }
+      const resolvedSender = resolveSender(msg, sock);
+      const sender = isFromMe ? (sock.user?.id || sessionId) : (resolvedSender || msg.key.participant || msg.key.remoteJid);
+      // For owner check, use BOTH resolved sender AND raw sender (in case one is LID)
+      const senderForOwnerCheck = resolvedSender || sender;
+      const senderNum = cleanNum(senderForOwnerCheck);
+      // FIX: isBotOwner / isMain must check LID + JID
+      const isBotOwner = isSessionOwner(senderForOwnerCheck, sessionId, sock) || (msg.key.participant && isSessionOwner(msg.key.participant, sessionId, sock)) || (msg.key.participantAlt && isSessionOwner(msg.key.participantAlt, sessionId, sock));
+      const isMain = isMainOwner(senderForOwnerCheck) || (msg.key.participant && isMainOwner(msg.key.participant)) || (msg.key.participantAlt && isMainOwner(msg.key.participantAlt));
+      // ===== END FIX =====
 
       if (isFromMe && !isBotOwner && !isMain) return;
       if (msg.key.remoteJid === "status@broadcast") return;
