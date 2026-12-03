@@ -1,6 +1,6 @@
 
 // Plugins/anti.js
-// REAL ANTI COMMAND HANDLER
+// ANTI COMMAND HANDLER
 // Baileys WhatsApp Bot
 
 const fs = require("fs");
@@ -29,6 +29,7 @@ const settings = loadSettings();
 const spamCache = new Map();
 
 const COMMANDS = {
+    antilink2: "link",
     antifake2: "fake",
     anticall2: "call",
     antispam2: "spam",
@@ -65,15 +66,18 @@ function getContent(message) {
     let msg = message.message;
     if (!msg) return null;
 
-    while (msg.ephemeralMessage ||
-           msg.viewOnceMessage ||
-           msg.viewOnceMessageV2 ||
-           msg.documentWithCaptionMessage) {
-        msg = msg.ephemeralMessage?.message ||
-              msg.viewOnceMessage?.message ||
-              msg.viewOnceMessageV2?.message ||
-              msg.documentWithCaptionMessage?.message ||
-              msg;
+    while (
+        msg.ephemeralMessage ||
+        msg.viewOnceMessage ||
+        msg.viewOnceMessageV2 ||
+        msg.documentWithCaptionMessage
+    ) {
+        msg =
+            msg.ephemeralMessage?.message ||
+            msg.viewOnceMessage?.message ||
+            msg.viewOnceMessageV2?.message ||
+            msg.documentWithCaptionMessage?.message ||
+            msg;
     }
 
     return msg;
@@ -90,6 +94,16 @@ function getMediaType(message) {
     if (msg.stickerMessage) return "sticker";
 
     return null;
+}
+
+function getMessageText(msg) {
+    return [
+        msg?.conversation,
+        msg?.extendedTextMessage?.text,
+        msg?.imageMessage?.caption,
+        msg?.videoMessage?.caption,
+        msg?.documentMessage?.caption
+    ].filter(Boolean).join(" ");
 }
 
 async function deleteMessage(sock, chat, message) {
@@ -180,6 +194,7 @@ async function handleAntiCommand(sock, m, args, command) {
 // AUTOMATIC MESSAGE ENFORCEMENT
 async function handleAntiMessage(sock, m) {
     const chat = m.key.remoteJid;
+
     if (!chat?.endsWith("@g.us") || m.key.fromMe) return;
 
     const sender = m.key.participant;
@@ -188,9 +203,12 @@ async function handleAntiMessage(sock, m) {
     const msg = getContent(m);
     if (!msg) return;
 
+    const body = getMessageText(msg);
+
     // Anti Fake
     if (getSetting(chat, "fake")) {
         const number = sender.split("@")[0];
+
         if (!/^\d{10,15}$/.test(number)) {
             await enforce(sock, m, "fake");
             return;
@@ -201,6 +219,7 @@ async function handleAntiMessage(sock, m) {
     if (getSetting(chat, "spam")) {
         const now = Date.now();
         const key = `${chat}:${sender}`;
+
         const history = (spamCache.get(key) || [])
             .filter(time => now - time < 5000);
 
@@ -215,10 +234,12 @@ async function handleAntiMessage(sock, m) {
 
     // Anti View Once
     if (getSetting(chat, "viewonce")) {
+        const original = m.message || {};
+
         if (
-            msg.viewOnceMessage ||
-            msg.viewOnceMessageV2 ||
-            msg.viewOnceMessageV2Extension
+            original.viewOnceMessage ||
+            original.viewOnceMessageV2 ||
+            original.viewOnceMessageV2Extension
         ) {
             await enforce(sock, m, "viewonce");
             return;
@@ -227,32 +248,30 @@ async function handleAntiMessage(sock, m) {
 
     // Anti Badword
     if (getSetting(chat, "badword")) {
-        const body = [
-            msg.conversation,
-            msg.extendedTextMessage?.text
-        ].filter(Boolean).join(" ").toLowerCase();
-
         const badwords = settings[chat]?.badwords || [];
 
         if (badwords.some(word =>
-            body.includes(word.toLowerCase())
+            body.toLowerCase().includes(word.toLowerCase())
         )) {
             await enforce(sock, m, "badword");
             return;
         }
     }
 
+    // Anti Link
+    if (getSetting(chat, "link")) {
+        const linkRegex =
+            /(?:https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com\/|t\.me\/|telegram\.me\/)/i;
+
+        if (linkRegex.test(body)) {
+            await enforce(sock, m, "link");
+            return;
+        }
+    }
+
     // Anti Promotion
     if (getSetting(chat, "promotion")) {
-        const body = (
-            msg.conversation ||
-            msg.extendedTextMessage?.text ||
-            ""
-        );
-
-        if (
-            /https?:\/\/|www\.|t\.me\/|wa\.me\//i.test(body)
-        ) {
+        if (/https?:\/\/|www\.|t\.me\/|wa\.me\//i.test(body)) {
             await enforce(sock, m, "promotion");
             return;
         }
@@ -261,6 +280,7 @@ async function handleAntiMessage(sock, m) {
     // Anti Forward
     if (getSetting(chat, "forward")) {
         const context = msg.extendedTextMessage?.contextInfo;
+
         if (context?.isForwarded) {
             await enforce(sock, m, "forward");
             return;
@@ -302,3 +322,4 @@ module.exports = {
     setSetting,
     getSetting
 };
+        
