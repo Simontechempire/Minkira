@@ -1,6 +1,5 @@
-
 // Plugins/auto.js
-// WhatsApp Bot - Automatic Command Handler
+// WhatsApp Bot - Automatic Command Handler V2
 
 const fs = require("fs");
 const path = require("path");
@@ -27,40 +26,26 @@ function saveDB() {
 }
 
 const COMMANDS = [
-    "autotyping",
-    "autoseen",
-    "autorecording",
-    "autoreact",
-    "autobio",
-    "autostatusview",
-    "autostatuslike",
-    "autostatusreply",
-    "autoread",
-    "autoreply",
-    "autogreet",
-    "autowelcome",
-    "autogoodbye",
-    "autodownload",
-    "autoblock"
+    "autotyping2",
+    "autoseen2",
+    "autorecording2",
+    "autoreact2",
+    "autobio2",
+    "autostatusview2",
+    "autostatuslike2",
+    "autostatusreply2",
+    "autoread2",
+    "autoreply2",
+    "autogreet2",
+    "autowelcome2",
+    "autogoodbye2",
+    "autodownload2",
+    "autoblock2"
 ];
 
-const DEFAULTS = {
-    autotyping: false,
-    autoseen: false,
-    autorecording: false,
-    autoreact: false,
-    autobio: false,
-    autostatusview: false,
-    autostatuslike: false,
-    autostatusreply: false,
-    autoread: false,
-    autoreply: false,
-    autogreet: false,
-    autowelcome: false,
-    autogoodbye: false,
-    autodownload: false,
-    autoblock: false
-};
+const DEFAULTS = Object.fromEntries(
+    COMMANDS.map(command => [command, false])
+);
 
 function getConfig(chat) {
     if (!database[chat]) {
@@ -96,7 +81,7 @@ async function isAdmin(sock, chat, sender) {
     );
 }
 
-// REAL COMMAND HANDLER
+// COMMAND HANDLER
 async function handleAutoCommand(sock, m, args, command) {
     const chat = m.key.remoteJid;
     const sender = m.key.participant || m.key.remoteJid;
@@ -138,24 +123,24 @@ async function handleAutoMessage(sock, m) {
     const config = getConfig(chat);
 
     // Auto Seen / Read
-    if (config.autoseen || config.autoread) {
+    if (config.autoseen2 || config.autoread2) {
         await sock.readMessages([m.key]);
     }
 
     // Auto Typing
-    if (config.autotyping) {
+    if (config.autotyping2) {
         await sock.sendPresenceUpdate("composing", chat);
         await sock.sendPresenceUpdate("paused", chat);
     }
 
     // Auto Recording
-    if (config.autorecording) {
+    if (config.autorecording2) {
         await sock.sendPresenceUpdate("recording", chat);
         await sock.sendPresenceUpdate("paused", chat);
     }
 
     // Auto Reply
-    if (config.autoreply) {
+    if (config.autoreply2) {
         const text = getMessageText(m).toLowerCase();
 
         const replies = {
@@ -174,7 +159,7 @@ async function handleAutoMessage(sock, m) {
     }
 
     // Auto React
-    if (config.autoreact) {
+    if (config.autoreact2) {
         await sock.sendMessage(chat, {
             react: {
                 text: "❤️",
@@ -184,7 +169,7 @@ async function handleAutoMessage(sock, m) {
     }
 
     // Auto Block
-    if (config.autoblock && !chat.endsWith("@g.us")) {
+    if (config.autoblock2 && !chat.endsWith("@g.us")) {
         const blocked = database.blockedContacts || [];
 
         if (blocked.includes(sender)) {
@@ -200,7 +185,7 @@ async function handleAutoParticipants(sock, update) {
 
     for (const participant of update.participants || []) {
         if (update.action === "add") {
-            if (config.autowelcome || config.autogreet) {
+            if (config.autowelcome2 || config.autogreet2) {
                 await sock.sendMessage(chat, {
                     text: `Welcome @${participant.split("@")[0]}! We are glad to have you here.`,
                     mentions: [participant]
@@ -209,7 +194,7 @@ async function handleAutoParticipants(sock, update) {
         }
 
         if (update.action === "remove") {
-            if (config.autogoodbye) {
+            if (config.autogoodbye2) {
                 await sock.sendMessage(chat, {
                     text: `Goodbye @${participant.split("@")[0]}.`,
                     mentions: [participant]
@@ -223,16 +208,15 @@ async function handleAutoParticipants(sock, update) {
 async function handleAutoStatus(sock, m) {
     if (!m.key.remoteJid?.endsWith("@s.whatsapp.net")) return;
 
-    const status = m.message;
-    if (!status) return;
+    if (!m.message) return;
 
     const config = getConfig("global");
 
-    if (config.autostatusview) {
+    if (config.autostatusview2) {
         await sock.readMessages([m.key]);
     }
 
-    if (config.autostatuslike) {
+    if (config.autostatuslike2) {
         await sock.sendMessage("status@broadcast", {
             react: {
                 text: "❤️",
@@ -241,7 +225,7 @@ async function handleAutoStatus(sock, m) {
         });
     }
 
-    if (config.autostatusreply) {
+    if (config.autostatusreply2) {
         await sock.sendMessage(m.key.remoteJid, {
             text: "Thanks for sharing your status!"
         });
@@ -259,4 +243,4 @@ module.exports = {
     handleAutoParticipants,
     handleAutoStatus
 };
-  
+        
