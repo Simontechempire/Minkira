@@ -23,16 +23,23 @@ async function reply(sock, msg, text) {
   await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
 }
 
+function cleanStr(s) {
+  if (!s) return s;
+  return String(s).replace(/\\u0026/g, "&").replace(/\\n/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').trim();
+}
+
 // Helper: scrape OpenGraph from public profile page (Facebook / IG / Twitter)
 async function scrapeOG(url) {
-  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36" } });
-  const html = await res.text();
-  const get = (prop) => {
-    const m = html.match(new RegExp(`<meta property="og:${prop}" content="([^"]+)"`)) || html.match(new RegExp(`<meta name="${prop}" content="([^"]+)"`));
-    return m ? m[1].replace(/&amp;/g, "&").replace(/&#x27;/g, "'") : null;
-  };
-  const desc = get("description");
-  return { title: get("title"), image: get("image"), desc };
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9" } });
+    const html = await res.text();
+    if (html.includes("Log in to Facebook") || html.includes("Log Into Facebook") || html.length < 500) return { title: null, image: null, desc: null, blocked: true };
+    const get = (prop) => {
+      const m = html.match(new RegExp(`<meta property="og:${prop}" content="([^"]+)"`)) || html.match(new RegExp(`<meta name="${prop}" content="([^"]+)"`));
+      return m ? cleanStr(m[1]) : null;
+    };
+    return { title: get("title"), image: get("image"), desc: get("description"), blocked: false, html };
+  } catch { return { title: null, image: null, desc: null, blocked: true }; }
 }
 
 module.exports = {
@@ -40,93 +47,129 @@ module.exports = {
   commands: {
 
     // ===== 1 - FACEBOOK =====
-    // Usage: .fb Mark Zuckerberg / .fb davido
     fb: async (sock, msg, args) => {
       const name = args.join(" ");
       if (!name) return reply(sock, msg, `Usage: .fb Mark Zuckerberg\nExample: .fb Davido`);
       const slug = name.toLowerCase().replace(/\s+/g, "");
-      const url = `https://www.facebook.com/${slug}`;
+      // FIXED: Use mbasic - normal facebook.com blocks bots and returns login page
+      const urls = [`https://mbasic.facebook.com/${slug}`, `https://www.facebook.com/${slug}`];
       try {
-        const og = await scrapeOG(url);
-        // Facebook public page also has more data in html, try to extract followers
-        const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-        const html = await res.text();
-        const followers = (html.match(/([\d,.]+[KM]?)\s*followers/i) || [])[1] || "N/A";
-        const following = (html.match(/([\d,.]+[KM]?)\s*following/i) || [])[1] || "N/A";
-        const caption = `📘 ${B("FACEBOOK ACCOUNT")}\n\n👤 ${B("Name:")} ${og.title || name}\n🔗 ${B("Link:")} ${url}\n📝 ${B("Bio:")} ${og.desc || "No public bio"}\n\n👥 ${B("Followers:")} ${followers}\n👤 ${B("Following:")} ${following}\n📅 ${B("Join Date:")} Check profile > About > Joined (Facebook hides this for privacy)\n\n${B("Note:")} Facebook only shows full followers/posts if profile is Public. If private, only pfp + name will show.`;
-        if (og.image) {
-          await sock.sendMessage(msg.key.remoteJid, { image: { url: og.image }, caption }, { quoted: msg });
-        } else {
-          await reply(sock, msg, caption + `\n\n❌ No public pfp found - profile may be private or name wrong. Try exact username, e.g .fb davido`);
+        let found = null;
+        for (const url of urls) {
+          const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 10; SM-G975F) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36" } });
+          const html = await res.text();
+          if (html.includes("Log in") && html.length < 20000) continue;
+          const titleM = html.match(/<title>([^<]+)<\/title>/);
+          const imgM = html.match(/"profile_pic[^"]*":"([^"]+)"/) || html.match(/og:image" content="([^"]+)"/) || html.match(/<img[^>]+src="([^"]+)"[^>]*alt="[^"]*profile/i);
+          const followers = (html.match(/([\d,.]+[KM]?)\s*followers/i) || [])[1] || "N/A";
+          const following = (html.match(/([\d,.]+[KM]?)\s*following/i) || [])[1] || "N/A";
+          if (titleM || imgM) { found = { title: titleM ? cleanStr(titleM[1]) : name, image: imgM ? cleanStr(imgM[1]) : null, followers, following, url }; break; }
         }
+        if (!found) {
+          // Last fallback - still give link, don't say not found if username looks valid
+          return reply(sock, msg, `📘 ${B("FACEBOOK ACCOUNT")}\n\n👤 ${B("Name:")} ${name}\n🔗 ${B("Link:")} https://facebook.com/${slug}\n\n⚠️ Facebook blocks bots, so pfp/followers cannot be fetched directly.\nOpen the link above to see full profile.\n\nTry exact username, e.g .fb davido`);
+        }
+        const caption = `📘 ${B("FACEBOOK ACCOUNT")}\n\n👤 ${B("Name:")} ${found.title}\n🔗 ${B("Link:")} https://facebook.com/${slug}\n📝 ${B("Bio:")} Public profile - open link for bio\n\n👥 ${B("Followers:")} ${found.followers}\n👤 ${B("Following:")} ${found.following}\n\n${B("Note:")} Facebook only shows full followers/posts if profile is Public.`;
+        if (found.image) await sock.sendMessage(msg.key.remoteJid, { image: { url: found.image }, caption }, { quoted: msg });
+        else await reply(sock, msg, caption);
       } catch (e) { await reply(sock, msg, `❌ Facebook not found: ${name}\nTry exact username. Example: .fb cristiano`); }
     },
 
     // ===== 2 - FACEBOOK alias =====
     facebook: async (sock, msg, args) => {
-      const name = args.join(" ");
-      if (!name) return reply(sock, msg, `Usage: .facebook Davido`);
-      const slug = name.toLowerCase().replace(/\s+/g, "");
-      const url = `https://www.facebook.com/${slug}`;
-      const og = await scrapeOG(url).catch(() => ({}));
-      const caption = `📘 ${B("FACEBOOK")}\n\n👤 Name: ${og.title || name}\n🔗 Link: ${url}\n📝 Bio: ${og.desc || "N/A"}`;
-      if (og.image) await sock.sendMessage(msg.key.remoteJid, { image: { url: og.image }, caption }, { quoted: msg });
-      else await reply(sock, msg, caption + `\n❌ PFP not found - private profile`);
+      return module.exports.commands.fb(sock, msg, args);
     },
 
-    // ===== 3 - INSTAGRAM =====
+    // ===== 3 - INSTAGRAM - FIXED =====
     ig: async (sock, msg, args) => {
       const user = args[0]?.replace("@", "");
       if (!user) return reply(sock, msg, `Usage: .ig cristiano`);
       try {
-        const res = await fetch(`https://i.instagram.com/api/v1/users/web_profile_info/?username=${user}`, { headers: { "User-Agent": "Instagram 219.0.0.12.117 Android", "X-IG-App-ID": "936619743392459" } });
-        const j = await res.json();
-        const u = j.data?.user;
-        if (!u) throw new Error("not found");
-        const caption = `📸 ${B("INSTAGRAM")}\n\n👤 ${B("Name:")} ${u.full_name}\n🔗 @${u.username} - https://instagram.com/${user}\n📝 ${B("Bio:")} ${u.biography || "N/A"}\n\n👥 ${B("Followers:")} ${u.follower_count?.toLocaleString()}\n👤 ${B("Following:")} ${u.following_count?.toLocaleString()}\n📸 ${B("Posts:")} ${u.media_count?.toLocaleString()}\n✅ ${B("Verified:")} ${u.is_verified ? "Yes" : "No"}\n🔒 ${B("Private:")} ${u.is_private ? "Yes" : "No"}`;
-        await sock.sendMessage(msg.key.remoteJid, { image: { url: u.profile_pic_url_hd || u.profile_pic_url }, caption }, { quoted: msg });
+        let u = null;
+        // Try 1: web_profile_info with correct headers
+        try {
+          const res = await fetch(`https://i.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(user)}`, { headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15", "X-IG-App-ID": "936619743392459", "Accept": "*/*" } });
+          const j = await res.json().catch(() => ({}));
+          if (j.data?.user) u = j.data.user;
+        } catch {}
+        // Try 2: __a=1 page JSON - FIXED: parse from HTML
+        if (!u) {
+          const res = await fetch(`https://www.instagram.com/${user}/?__a=1&__d=dis`, { headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15", "X-Requested-With": "XMLHttpRequest" } });
+          const text = await res.text();
+          if (text.includes("Login") && text.length < 5000) throw new Error("blocked");
+          const getJ = (k) => { const m = text.match(new RegExp(`"${k}":"([^"]*)"`)); return m ? cleanStr(m[1]) : null; };
+          const getN = (k) => { const m = text.match(new RegExp(`"${k}":\\{"count":(\\d+)\\}`)); return m ? Number(m[1]) : null; };
+          const pic = getJ("profile_pic_url_hd") || getJ("profile_pic_url");
+          const full = getJ("full_name");
+          if (pic || full) {
+            u = { full_name: full || user, username: user, biography: getJ("biography") || "N/A", follower_count: getN("edge_followed_by"), following_count: getN("edge_follow"), media_count: null, is_verified: text.includes('"is_verified":true'), is_private: text.includes('"is_private":true'), profile_pic_url_hd: pic, profile_pic_url: pic };
+          }
+        }
+        // Try 3: OG scrape
+        if (!u) {
+          const og = await scrapeOG(`https://www.instagram.com/${user}/`);
+          if (og.image) { await sock.sendMessage(msg.key.remoteJid, { image: { url: og.image }, caption: `📸 ${B("INSTAGRAM")} @${user}\n${og.title || ""}\n${og.desc || ""}\nhttps://instagram.com/${user}` }, { quoted: msg }); return; }
+          throw new Error("not found");
+        }
+        const caption = `📸 ${B("INSTAGRAM")}\n\n👤 ${B("Name:")} ${u.full_name || u.username}\n🔗 @${u.username || user} - https://instagram.com/${user}\n📝 ${B("Bio:")} ${u.biography || "N/A"}\n\n👥 ${B("Followers:")} ${u.follower_count != null ? u.follower_count.toLocaleString() : "N/A"}\n👤 ${B("Following:")} ${u.following_count != null ? u.following_count.toLocaleString() : "N/A"}\n📸 ${B("Posts:")} ${u.media_count != null ? u.media_count.toLocaleString() : "N/A"}\n✅ ${B("Verified:")} ${u.is_verified ? "Yes" : "No"}\n🔒 ${B("Private:")} ${u.is_private ? "Yes" : "No"}`;
+        if (u.profile_pic_url_hd || u.profile_pic_url) await sock.sendMessage(msg.key.remoteJid, { image: { url: u.profile_pic_url_hd || u.profile_pic_url }, caption }, { quoted: msg });
+        else await reply(sock, msg, caption);
       } catch {
-        // Fallback OG scrape
-        const og = await scrapeOG(`https://www.instagram.com/${user}/`).catch(() => ({}));
-        if (og.image) await sock.sendMessage(msg.key.remoteJid, { image: { url: og.image }, caption: `📸 ${B("INSTAGRAM")} @${user}\n${og.title || ""}\n${og.desc || ""}\nhttps://instagram.com/${user}` }, { quoted: msg });
-        else await reply(sock, msg, `❌ Instagram not found: @${user}`);
+        await reply(sock, msg, `❌ Instagram not found: @${user}\nTry exact username. Example: .ig cristiano`);
       }
     },
 
-    // ===== 4 - TIKTOK (REAL API - TikWM) =====
+    // ===== 4 - TIKTOK (REAL API - TikWM + Backup) =====
     tiktok: async (sock, msg, args) => {
       const user = args[0]?.replace("@", "");
       if (!user) return reply(sock, msg, `Usage: .tiktok khaby.lame`);
       try {
-        const res = await fetch(`https://www.tikwm.com/api/user/info?unique_id=${encodeURIComponent(user)}`);
-        const j = await res.json();
-        const u = j.data?.user;
+        let j = null;
+        const urls = [`https://www.tikwm.com/api/user/info?unique_id=${encodeURIComponent(user)}`, `https://api.tikwm.com/api/user/info?unique_id=${encodeURIComponent(user)}`, `https://tikwm.com/api/user/info?unique_id=${encodeURIComponent(user)}`];
+        for (const u of urls) {
+          try { const r = await fetch(u); j = await r.json(); if (j.data?.user) break; } catch {}
+        }
+        const u = j?.data?.user;
         if (!u) throw new Error("not found");
         const s = j.data?.stats || {};
         const caption = `🎵 ${B("TIKTOK")}\n\n👤 ${B("Name:")} ${u.nickname}\n🔗 @${u.unique_id} - https://tiktok.com/@${user}\n📝 ${B("Bio:")} ${u.signature || "N/A"}\n\n👥 ${B("Followers:")} ${(s.followerCount || 0).toLocaleString()}\n👤 ${B("Following:")} ${(s.followingCount || 0).toLocaleString()}\n❤️ ${B("Likes:")} ${(s.heartCount || 0).toLocaleString()}\n🎬 ${B("Videos:")} ${(s.videoCount || 0).toLocaleString()}\n✅ ${B("Verified:")} ${u.verified ? "Yes" : "No"}`;
         await sock.sendMessage(msg.key.remoteJid, { image: { url: u.avatarLarger }, caption }, { quoted: msg });
-      } catch { await reply(sock, msg, `❌ TikTok not found: @${user}`); }
+      } catch { await reply(sock, msg, `❌ TikTok not found: @${user}\nCheck spelling, use exact username like .tiktok khaby.lame`); }
     },
 
-    // ===== 5 - TWITTER / X =====
+    // ===== 5 - TWITTER / X - FIXED =====
     twitter: async (sock, msg, args) => {
       const user = args[0]?.replace("@", "");
       if (!user) return reply(sock, msg, `Usage: .twitter elonmusk`);
-      const og = await scrapeOG(`https://x.com/${user}`).catch(() => ({}));
-      const caption = `𝕏 ${B("TWITTER / X")}\n\n👤 @${user}\n🔗 https://x.com/${user}\n📝 ${og.desc || og.title || "No bio found"}\n\n👥 Followers / Following / Posts: Twitter hides this without login - open link to see full numbers.\n📅 Join Date: Check profile > Joined`;
-      if (og.image) await sock.sendMessage(msg.key.remoteJid, { image: { url: og.image }, caption }, { quoted: msg });
-      else await reply(sock, msg, caption);
+      try {
+        // FIXED: Use syndication API for real follower count, not OG which is blocked
+        let followers = "N/A", name = user, bio = "N/A", pic = null;
+        try {
+          const r = await fetch(`https://cdn.syndication.twimg.com/widgets/followbutton/info.json?screen_names=${encodeURIComponent(user)}`);
+          const j = await r.json();
+          if (j[0]) { followers = j[0].followers_count?.toLocaleString() || "N/A"; name = j[0].name || user; pic = j[0].profile_image_url_https; }
+        } catch {}
+        const og = await scrapeOG(`https://x.com/${user}`).catch(() => ({}));
+        if (og.image) pic = pic || og.image;
+        if (og.desc) bio = og.desc;
+        if (og.title) name = og.title;
+        const caption = `𝕏 ${B("TWITTER / X")}\n\n👤 ${B("Name:")} ${name}\n🔗 @${user} - https://x.com/${user}\n📝 ${B("Bio:")} ${bio}\n\n👥 ${B("Followers:")} ${followers}\n📅 ${B("Join Date:")} Check profile > Joined`;
+        if (pic) await sock.sendMessage(msg.key.remoteJid, { image: { url: pic }, caption }, { quoted: msg });
+        else await reply(sock, msg, caption);
+      } catch { await reply(sock, msg, `❌ Twitter not found: @${user}`); }
     },
 
     // ===== 6 - GITHUB (FULL REAL DATA) =====
     github: async (sock, msg, args) => {
       const user = args[0]?.replace("@", "");
       if (!user) return reply(sock, msg, `Usage: .github octocat`);
-      const res = await fetch(`https://api.github.com/users/${user}`);
-      const j = await res.json();
-      if (j.message) return reply(sock, msg, `❌ GitHub not found`);
-      const caption = `🐙 ${B("GITHUB")}\n\n👤 ${B("Name:")} ${j.name || j.login}\n🔗 @${j.login} - ${j.html_url}\n📝 ${B("Bio:")} ${j.bio || "N/A"}\n\n👥 ${B("Followers:")} ${j.followers.toLocaleString()}\n👤 ${B("Following:")} ${j.following.toLocaleString()}\n📦 ${B("Repos:")} ${j.public_repos}\n📅 ${B("Joined:")} ${new Date(j.created_at).toDateString()}\n📍 ${j.location || "N/A"}`;
-      await sock.sendMessage(msg.key.remoteJid, { image: { url: j.avatar_url }, caption }, { quoted: msg });
+      try {
+        const res = await fetch(`https://api.github.com/users/${encodeURIComponent(user)}`, { headers: { "User-Agent": "MINKIRA-Bot" } });
+        const j = await res.json();
+        if (j.message === "Not Found" || !j.login) return reply(sock, msg, `❌ GitHub not found: @${user}`);
+        const caption = `🐙 ${B("GITHUB")}\n\n👤 ${B("Name:")} ${j.name || j.login}\n🔗 @${j.login} - ${j.html_url}\n📝 ${B("Bio:")} ${j.bio || "N/A"}\n\n👥 ${B("Followers:")} ${j.followers.toLocaleString()}\n👤 ${B("Following:")} ${j.following.toLocaleString()}\n📦 ${B("Repos:")} ${j.public_repos}\n📅 ${B("Joined:")} ${new Date(j.created_at).toDateString()}\n📍 ${j.location || "N/A"}`;
+        await sock.sendMessage(msg.key.remoteJid, { image: { url: j.avatar_url }, caption }, { quoted: msg });
+      } catch { await reply(sock, msg, `❌ GitHub not found: @${user}`); }
     },
 
     // ===== 7 - SEARCH ALL - try all platforms at once =====
