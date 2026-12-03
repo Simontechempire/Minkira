@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = require("@whiskeysockets/baileys");
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion, makeCacheableSignalKeyStore } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const express = require("express");
 const path = require("path");
@@ -83,7 +83,11 @@ async function startSession(sessionId = "main") {
     const { version } = await fetchLatestBaileysVersion();
     const sock = makeWASocket({
       version,
-      auth: state,
+      // FIX 1 - WAITING / CACHE MESSAGE: use cacheable keys, not raw state
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })),
+      },
       logger: pino({ level: "silent" }),
       browser: Browsers.ubuntu("Chrome"),
       printQRInTerminal: false,
@@ -94,9 +98,9 @@ async function startSession(sessionId = "main") {
       keepAliveIntervalMs: 30000,
       retryRequestDelayMs: 2000,
       maxMsgRetryCount: 5,
+      // FIX 1 - WAITING / CACHE MESSAGE: returning fake message caused "Waiting for this message". Must return undefined.
       getMessage: async (key) => {
-        // needed for Baileys retry - without this WhatsApp drops socket
-        return { conversation: "" };
+        return undefined;
       }
     });
     sock._sessionOwner = sessionOwner;
@@ -244,12 +248,20 @@ app.post("/pair", async (req, res) => {
     if (!number) return res.json({ error: "Number required" });
     const sessionId = number;
     let sock = sessions.get(sessionId);
+    // FIX 2 - ALL NUMBERS CAN LINK: if old sock exists but never registered, it was stuck on 2348071569915. Remove it and start fresh for THIS number.
+    if (sock && !sock.authState?.creds?.registered) {
+      try { sock.ev.removeAllListeners(); } catch {}
+      sessions.delete(sessionId);
+      startingSet.delete(sessionId);
+      sock = null;
+    }
     if (sock && sock.authState?.creds?.registered) {
       return res.json({ success: true, message: "Already registered", sessionId });
     }
     if (!sock) { sock = await startSession(sessionId); }
     await new Promise(r => setTimeout(r, 2000));
     if (!sock.authState.creds.registered) {
+      // FIX 2: use the number from request, NOT a fixed number. Now any number works.
       const code = await sock.requestPairingCode(number);
       console.log(`🔐 Pairing code for ${number}: ${code}`);
       return res.json({ success: true, code, sessionId });
