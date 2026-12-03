@@ -1,6 +1,5 @@
-// MINKIRA - Anti System - REAL - No Fake Toggle, No Simulation
-// State saved to database/anti.json - survives restart
-// Every command writes real file, every message is really checked
+// MINKIRA - Anti System - REAL - FIXED
+// Fixes: comma, antibot, antidelete, LID
 const fs = require("fs");
 const path = require("path");
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
@@ -17,7 +16,6 @@ function bold(str) {
   return String(str).split('').map(c => map[c] || c).join('');
 }
 
-// ===== REAL DATABASE - FILE, NOT global.db =====
 const DB_PATH = path.join(__dirname, "../database/anti.json");
 function loadDB() {
   try { if (!fs.existsSync(DB_PATH)) return {}; return JSON.parse(fs.readFileSync(DB_PATH, "utf8")); } catch { return {}; }
@@ -29,7 +27,6 @@ function saveDB(db) {
 function getAnti(from) {
   const db = loadDB();
   if (!db[from]) {
-    // REAL DEFAULT: All OFF until admin really enables. No guessing ON.
     db[from] = { antilink: false, antibot: false, antispam: false, antiflood: false, antitag: false, antidelete: false, antibadword: false, antisticker: false, antifake: false, antipromote: false, antifakeCodes: [], warnCount: {} };
     saveDB(db);
   }
@@ -42,9 +39,8 @@ function setAnti(from, patch) {
   saveDB(db);
   return db[from];
 }
-function save() { /* kept for compatibility - real save is in setAnti */ }
+function save() {}
 
-// ===== REAL WARN - PERSISTED TO FILE =====
 async function punish(sock, from, sender, senderNum, key, label, m, isBotAdmin) {
   const db = loadDB();
   if (!db[from]) db[from] = getAnti(from);
@@ -72,9 +68,19 @@ async function punish(sock, from, sender, senderNum, key, label, m, isBotAdmin) 
   return true;
 }
 
-// ===== REAL SPAM TRACKING - IN MEMORY + REAL TIME, NO GUESS =====
 if (!global.spamMap) global.spamMap = new Map();
 if (!global.antiCache) global.antiCache = new Map();
+
+// FIX: Get real phone number from LID using groupMetadata, not clean(LID)
+async function getRealNumber(sock, from, sender) {
+  try {
+    const g = await sock.groupMetadata(from);
+    const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender || clean(x.id) === clean(sender));
+    if (p?.pn) return { num: clean(p.pn), participant: p, group: g };
+    if (p) return { num: clean(p.id), participant: p, group: g };
+    return { num: clean(sender), participant: null, group: g };
+  } catch { return { num: clean(sender), participant: null, group: null }; }
+}
 
 async function handleAnti(sock, m, ctx = {}) {
   try {
@@ -87,35 +93,36 @@ async function handleAnti(sock, m, ctx = {}) {
     const type = Object.keys(msg)[0] || '';
     const body = ctx.body ?? msg.conversation ?? msg.extendedTextMessage?.text ?? msg.imageMessage?.caption ?? msg.videoMessage?.caption ?? msg.documentMessage?.caption ?? '';
     const anti = getAnti(from);
-    // REAL CHECK: if all false, do nothing. No fake hasAny from stale memory.
     if (!anti.antilink && !anti.antibot && !anti.antispam && !anti.antiflood && !anti.antitag && !anti.antidelete && !anti.antibadword && !anti.antisticker && !anti.antifake && !anti.antipromote) return false;
 
     let isOwner = ctx.isOwner || false, isAdmin = ctx.isAdmin, isBotAdmin = ctx.isBotAdmin, senderNum = ctx.senderNum;
+    let groupMeta = null, participant = null;
     try {
       const g = await sock.groupMetadata(from);
+      groupMeta = g;
       const meJid = sock.user?.id;
-      const me = g.participants.find(x => x.id === meJid || clean(x.id) === clean(meJid) || x.lid === sock.user?.lid);
+      const me = g.participants.find(x => x.id === meJid || clean(x.id) === clean(meJid) || x.lid === sock.user?.lid || x.pn === clean(meJid));
       if (isBotAdmin === undefined) isBotAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
-      const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender);
+      const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender || clean(x.id) === clean(sender));
+      participant = p;
       if (isAdmin === undefined) isAdmin = !!(p && (p.admin === 'admin' || p.admin === 'superadmin'));
       if (!senderNum) senderNum = p?.pn ? clean(p.pn) : clean(sender);
+      // Owner = group owner JID
+      if (g.owner && (clean(g.owner) === clean(sender) || g.owner === sender || (p?.pn && clean(g.owner) === clean(p.pn)))) isOwner = true;
     } catch { if (!senderNum) senderNum = clean(sender); }
     if (isOwner || isAdmin) return false;
     if (!body && type !== 'stickerMessage' && type !== 'imageMessage' && type !== 'videoMessage') return false;
 
     const textLower = (body || '').toLowerCase();
-    const mentioned = msg.extendedTextMessage?.contextInfo?.mentionedJid || msg.imageMessage?.contextInfo?.mentionedJid || msg.videoMessage?.contextInfo?.mentionedJid || [];
+    const mentioned = msg.extendedTextMessage?.contextInfo?.mentionedJid || msg.imageMessage?.contextInfo?.mentionedJid || msg.videoMessage?.contextInfo?.mentionedJid || msg.extendedTextMessage?.contextInfo?.mentionedJid || [];
 
-    // REAL ACTIONS - each one really deletes + warns + removes
     if (anti.antisticker && type === 'stickerMessage') return await punish(sock, from, sender, senderNum, 'antisticker', 'Sticker', m, isBotAdmin);
 
     if (anti.antifake) {
-      let real = clean(sender);
-      try { const g = await sock.groupMetadata(from); const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender); if (p?.pn) real = clean(p.pn); } catch {}
+      let real = senderNum;
       const allowed = (anti.antifakeCodes && anti.antifakeCodes.length) ? anti.antifakeCodes.map(String) : [];
-      // REAL: if admin never set codes, do NOT guess 234. Use group owner's country code from real group metadata.
       if (allowed.length === 0) {
-        try { const g = await sock.groupMetadata(from); const owner = g.owner || g.participants[0]?.id; const code = clean(owner).slice(0, 3); if (code) allowed.push(code); } catch {}
+        try { const owner = groupMeta?.owner || groupMeta?.participants[0]?.id; const ownerPn = groupMeta?.participants.find(x => x.id === owner)?.pn; const code = ownerPn ? clean(ownerPn).slice(0, 3) : clean(owner).slice(0, 3); if (code) allowed.push(code); } catch {}
       }
       if (allowed.length && !allowed.some(c => real.startsWith(c))) {
         try { await sock.sendMessage(from, { delete: m.key }); } catch {}
@@ -125,8 +132,11 @@ async function handleAnti(sock, m, ctx = {}) {
       }
     }
 
+    // FIXED ANTIBOT: Real check - Baileys marks bot messages in different places
     if (anti.antibot) {
-      const isBotSender = sender.endsWith('@bot') || !!msg.extendedTextMessage?.contextInfo?.isBot || !!m.message?.botMessage;
+      const ctxInfo = msg.extendedTextMessage?.contextInfo || msg.imageMessage?.contextInfo || msg.videoMessage?.contextInfo || {};
+      const isBotSender = !!msg.botMessage || !!ctxInfo.isBot || !!m.message?.botMessage || sender.includes('bot') || !!msg.extendedTextMessage?.contextInfo?.isBot;
+      // Also check if sender is a known bot JID pattern from WhatsApp: ends with @bot is old, new is in message
       if (isBotSender) return await punish(sock, from, sender, senderNum, 'antibot', 'Bot Message', m, isBotAdmin);
     }
     if (anti.antitag && mentioned.length >= 5) return await punish(sock, from, sender, senderNum, 'antitag', `Tagging ${mentioned.length} People`, m, isBotAdmin);
@@ -135,7 +145,7 @@ async function handleAnti(sock, m, ctx = {}) {
       const linkRegex = /(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com|t\.me\/|instagram\.com|tiktok\.com|youtube\.com|discord\.gg|bit\.ly)/i;
       if (linkRegex.test(body)) {
         let isOwnLink = false;
-        try { const code = await sock.groupInviteCode(from); if (body.includes(code)) isOwnLink = true; } catch {}
+        try { const code = await sock.groupInviteCode(from); if (code && body.includes(code)) isOwnLink = true; } catch {}
         if (!isOwnLink) return await punish(sock, from, sender, senderNum, 'antilink', 'Link', m, isBotAdmin);
       }
     }
@@ -164,10 +174,12 @@ async function handleAnti(sock, m, ctx = {}) {
 
 async function cacheMessage(sock, from, m, body, type) {
   try {
+    if (!global.antiCache) global.antiCache = new Map();
     if (!global.antiCache.has(from)) global.antiCache.set(from, new Map());
     const map = global.antiCache.get(from);
     const sender = m.key.participant || m.key.remoteJid;
-    let entry = { sender, senderNum: clean(sender), text: body, type, time: Date.now(), buffer: null, mimetype: null, mediaType: null };
+    const { num } = await getRealNumber(sock, from, sender).catch(() => ({ num: clean(sender) }));
+    let entry = { sender, senderNum: num, text: body, type, time: Date.now(), buffer: null, mimetype: null, mediaType: null };
     const anti = getAnti(from);
     if (anti.antidelete) {
       try {
@@ -197,6 +209,7 @@ async function handleDelete(sock, update) {
     if (!groupId?.endsWith('@g.us')) return;
     const anti = getAnti(groupId);
     if (!anti.antidelete) return;
+    if (!global.antiCache) return;
     const cached = global.antiCache.get(groupId)?.get(key.id);
     if (!cached) return;
     const header = `🗑️ *${bold('MINKIRA ANTI-DELETE')}*\n\n👤 @${cached.senderNum} ${bold('deleted this message:')}\n⏰ ${new Date(cached.time).toLocaleTimeString('en-NG')}\n\n`;
@@ -235,8 +248,7 @@ async function handleParticipantUpdate(sock, update) {
   } catch {}
 }
 
-// ===== REAL COMMANDS - NO FAKE TOGGLE BOX =====
-// Usage is real: .antilink on = writes file ON, .antilink off = writes file OFF, .antilink = shows REAL file state
+// FIXED COMMANDS - COMMA FIX: Use full text after command, not args[0]
 function makeAntiCommand(key, label, emoji) {
   return {
     command: [key],
@@ -244,10 +256,26 @@ function makeAntiCommand(key, label, emoji) {
     run: async (ctx) => {
       const { reply, from, isGroup, args, text } = ctx;
       if (!isGroup) return reply(`❌ ${bold('Anti commands only work in a group.')}`);
-      const raw = String(args?.[0] || text?.split(/\s+/)[1] || '').toLowerCase().trim();
-      // .antifake 234,44 = set real allowed codes
-      if (key === 'antifake' && raw && /^\d/.test(raw)) {
-        const codes = raw.split(',').map(c => c.replace(/[^0-9]/g, '')).filter(Boolean);
+      // FIX: Get everything after ".antilink" / ".antifake" - keeps comma
+      // text = ".antifake 234,44" -> rest = "234,44"
+      // text = ".antilink on" -> rest = "on"
+      let rest = "";
+      if (text) {
+        const parts = String(text).trim().split(/\s+/);
+        parts.shift(); // remove command
+        rest = parts.join(" ").trim();
+      }
+      if (!rest && args && args.length) rest = args.join(" ").trim();
+      // Also join args with comma if handler split by comma: args = ["234","44"] -> "234,44"
+      // If args were split by comma, re-join with comma when rest has space but original had comma
+      // We use rest as primary, it already preserves comma if text was used
+      const raw = rest.toLowerCase().trim();
+      const rawOriginal = rest.trim();
+
+      if (key === 'antifake' && rawOriginal && /^\d/.test(rawOriginal)) {
+        // FIXED: Split by comma OR space, keep all codes
+        // Works for: 234,44 , 234, 44 , 234 44 , 234,44,1
+        const codes = rawOriginal.split(/[\s,]+/).map(c => c.replace(/[^0-9]/g, '')).filter(Boolean);
         if (codes.length) { setAnti(from, { antifake: true, antifakeCodes: codes }); return reply(`🌍 ${bold('Anti-Fake ENABLED - Real allowed: +' + codes.join(', +'))}\nSaved to database/anti.json`); }
       }
       if (raw === 'on' || raw === 'enable' || raw === '1') {
@@ -259,7 +287,6 @@ function makeAntiCommand(key, label, emoji) {
         return reply(`❌ ${bold(label)} DISABLED - Saved to file. Bot will stop checking this.`);
       }
       if (raw && raw !== '') return reply(`❌ Use: .${key} on OR .${key} off`);
-      // No arg = show REAL state from file, not guessed
       const a = getAnti(from);
       return reply(`🛡️ ${bold(label)} is ${a[key] ? 'ON ✅' : 'OFF ❌'} (real state from database/anti.json)\nUsage: .${key} on / off`);
     }
@@ -282,7 +309,7 @@ const commands = [
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from); // REAL from file
+      const a = getAnti(from);
       const line = (name, v) => `${v ? '✅' : '❌'} ${bold(name + ':')} ${bold(v ? 'ON' : 'OFF')}`;
       await reply(`🛡️ ${bold('MINKIRA ANTI STATUS - REAL FROM FILE')}\n\n${line('AntiLink', a.antilink)}\n${line('AntiBot', a.antibot)}\n${line('AntiSpam', a.antispam)}\n${line('AntiFlood', a.antiflood)}\n${line('AntiTag', a.antitag)}\n${line('AntiDelete', a.antidelete)}\n${line('AntiBadword', a.antibadword)}\n${line('AntiSticker', a.antisticker)}\n${line('AntiFake', a.antifake)} (+${(a.antifakeCodes||[]).join(',+') || 'not set'})\n${line('AntiPromote', a.antipromote)}`);
     }
@@ -303,20 +330,6 @@ const commands = [
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
       setAnti(from, { antilink: false, antibot: false, antispam: false, antiflood: false, antitag: false, antidelete: false, antibadword: false, antisticker: false, antifake: false, antipromote: false });
       await reply(`❌ ${bold('All Anti DISABLED - Saved to file. Bot will stop checking.')}`);
-    }
-  },
-  {
-    command: ['antiwarn', 'warnings', 'warnlist'],
-    adminOnly: true,
-    run: async ({ reply, from, isGroup }) => {
-      if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from); // REAL from file
-      const warns = a.warnCount || {};
-      const entries = Object.entries(warns).filter(([_, v]) => Object.values(v).some(n => n > 0));
-      if (!entries.length) return reply(`✅ ${bold('No warnings yet - real count is 0')}`);
-      let t = `⚠️ *${bold('MINKIRA WARNINGS - REAL')}*\n\n`;
-      entries.forEach(([num, v]) => { t += `@${num}: ${Object.entries(v).map(([k, n]) => `${k}=${n}`).join(', ')}\n`; });
-      await reply(t);
     }
   },
   {
@@ -359,13 +372,27 @@ function attachAnti(sock) {
       } catch {}
     }
   });
+  // FIXED ANTIDELETE: Baileys sends messages.update with different shapes
   sock.ev.on('messages.update', async (updates) => {
     for (const u of updates) {
-      try { if (u.update?.message === null || u.update?.status === 'revoked' || u.update?.revoked) await handleDelete(sock, { key: u.key }); } catch {}
+      try {
+        const upd = u.update || u;
+        const isRevoked = upd.message === null || upd.status === 'revoked' || upd.revoked === true || upd.message === undefined && upd.key;
+        // Only handle if it looks like a delete - key must exist and cache must exist
+        if (upd.message === null || upd.status === 'revoked') await handleDelete(sock, { key: u.key });
+      } catch {}
     }
   });
+  // FIXED: Also listen to messages.delete - newer Baileys uses this
+  if (sock.ev.on) {
+    try {
+      sock.ev.on('messages.delete', async (update) => {
+        try { await handleDelete(sock, update); } catch {}
+      });
+    } catch {}
+  }
   sock.ev.on('group-participants.update', async (update) => { await handleParticipantUpdate(sock, update); });
-  console.log('🛡️ [MINKIRA] Anti attached - REAL file mode');
+  console.log('🛡️ [MINKIRA] Anti attached - REAL file mode - FIXED');
 }
 
 module.exports = { commands, attachAnti, handleAnti, handleDelete, handleParticipantUpdate, cacheMessage, getAnti, bold };
