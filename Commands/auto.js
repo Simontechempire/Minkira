@@ -1,6 +1,7 @@
-// Commands/auto.js - AUTO - Real Auto System - NO SIMULATION
+// Commands/auto.js - AUTO - REAL - NO SIMULATION - FIXED
 const fs = require("fs");
 const path = require("path");
+const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
 const config = require("../config");
 
 function fancy(text, style = "bold") {
@@ -24,15 +25,18 @@ async function reply(sock, msg, text) {
 }
 
 function cleanNum(jid) { return String(jid || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, ""); }
+
+// FIXED OWNER - Check LID + ID + PN, not just number
 function isOwner(sock, msg) {
   if (msg.key.fromMe) return true;
-  const sender = cleanNum(msg.key.participant || msg.key.remoteJid || "");
+  const senderJid = msg.key.participant || msg.key.remoteJid || "";
+  const sender = cleanNum(senderJid);
   if (!sender) return false;
   if (sock) {
-    if (sock._sessionOwner && cleanNum(sock._sessionOwner) === sender) return true;
-    if (sock._sessionId && cleanNum(sock._sessionId) === sender) return true;
-    if (sock.user?.id && cleanNum(sock.user.id) === sender) return true;
-    if (sock._sessionSudo && sock._sessionSudo.some(n => cleanNum(n) === sender)) return true;
+    if (sock._sessionOwner && (cleanNum(sock._sessionOwner) === sender || sock._sessionOwner === senderJid)) return true;
+    if (sock.user?.id && (cleanNum(sock.user.id) === sender || sock.user.id === senderJid)) return true;
+    if (sock.user?.lid && (sock.user.lid === senderJid || cleanNum(sock.user.lid) === sender)) return true;
+    if (sock._sessionSudo && sock._sessionSudo.some(n => cleanNum(n) === sender || n === senderJid)) return true;
   }
   const all = [...(config.mainOwner || []), ...(config.ownerNumber || []), ...(config.owner || [])];
   if (all.map(n => cleanNum(n)).includes(sender)) return true;
@@ -52,17 +56,54 @@ function saveAuto(db) {
   fs.writeFileSync(AUTO_PATH, JSON.stringify(db, null, 2));
 }
 
-// REAL toggle - saves + shows real current state from file, not guessed
-function toggle(sock, msg, key, args, label) {
+// FIXED TOGGLE - No arg = SHOW REAL STATE, never force ON
+async function toggle(sock, msg, key, args, label) {
   if (!isOwner(sock, msg)) return reply(sock, msg, `❌ ${B("Owner only")}`);
-  const mode = (args[0] || "on").toLowerCase();
   const db = loadAuto();
-  if (mode === "off" || mode === "0" || mode === "disable") db[key] = false;
-  else if (mode === "on" || mode === "1" || mode === "enable") db[key] = true;
-  else return reply(sock, msg, `Usage: .${key} on / off`);
-  if (args[1] && (key === "autobio" || key === "autoreply" || key === "autoreplystatus")) db[key + "_value"] = args.slice(1).join(" ");
-  saveAuto(db);
-  return reply(sock, msg, `${db[key] ? "✅" : "❌"} ${B(label)} ${db[key] ? "ON - REAL" : "OFF"}${db[key + "_value"] ? `\nValue: ${db[key + "_value"]}` : ""}\n\nReal action will now ${db[key] ? "happen" : "stop"} on every message.`);
+  const raw = String(args[0] || "").toLowerCase().trim();
+
+  // NO ARG = SHOW REAL STATE FROM FILE
+  if (!raw) {
+    const on = !!db[key];
+    return reply(sock, msg, `${on ? "✅" : "❌"} ${B(label)} is ${on ? "ON" : "OFF"} (real from database/auto.json)${db[key + "_value"] ? `\nValue: ${db[key + "_value"]}` : ""}\nUsage: .${key} on / off`);
+  }
+
+  if (raw === "off" || raw === "0" || raw === "disable") {
+    db[key] = false;
+    saveAuto(db);
+    return reply(sock, msg, `❌ ${B(label)} OFF - Saved to file. Real action stopped.`);
+  }
+  if (raw === "on" || raw === "1" || raw === "enable") {
+    db[key] = true;
+    // If value passed: .autobio on TEXT or .autoreply on TEXT
+    if (args[1]) db[key + "_value"] = args.slice(1).join(" ");
+    saveAuto(db);
+    // REAL IMMEDIATE ACTION - Don't wait for interval
+    if (key === "autobio") {
+      try { await sock.updateProfileStatus(buildBio(db.autobio_value)); } catch {}
+    }
+    if (key === "autopresence") {
+      try { await sock.sendPresenceUpdate("available"); } catch {}
+    }
+    return reply(sock, msg, `✅ ${B(label)} ON - Saved to file. Real action will now happen.${db[key + "_value"] ? `\nValue: ${db[key + "_value"]}` : ""}`);
+  }
+  return reply(sock, msg, `Usage: .${key} on / off`);
+}
+
+const startTime = Date.now();
+function getUptime() {
+  const s = Math.floor((Date.now() - startTime) / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return `${h}h ${m}m`;
+}
+function buildBio(template) {
+  const now = new Date();
+  const time = now.toLocaleTimeString("en-NG", { timeZone: "Africa/Lagos" });
+  const date = now.toLocaleDateString("en-NG", { timeZone: "Africa/Lagos" });
+  return (template || "🤖 MINKIRA Online | {time} | {date}")
+    .replaceAll("{time}", time)
+    .replaceAll("{date}", date)
+    .replaceAll("{uptime}", getUptime());
 }
 
 module.exports = {
@@ -91,22 +132,22 @@ module.exports = {
       let out = `🤖 ${D("AUTO LIST - REAL STATUS")}\n━━━━━━━━━━━━━━\n\n`;
       const keys = [["autoread","AUTO READ"],["autotyping","AUTO TYPING"],["autorecord","AUTO RECORDING"],["autoreact","AUTO REACT"],["autoviewstatus","AUTO VIEW STATUS"],["autobio","AUTO BIO"],["autoreply","AUTO REPLY"],["autoreplystatus","AUTO REPLY STATUS"],["autoblock","AUTO BLOCK CALLS"],["autorejectcall","AUTO REJECT CALL"],["autosticker","AUTO STICKER"],["autopresence","AUTO ONLINE"],["autostatusreact","AUTO STATUS REACT"]];
       keys.forEach(([k,label]) => { out += `${db[k] ? "✅" : "❌"} ${label}${db[k+"_value"] ? ` = ${db[k+"_value"]}` : ""}\n`; });
-      out += `\nThese are real. If ON, bot really does it.`;
+      out += `\nReal from database/auto.json. No arg = show, on/off = change.`;
       await reply(sock, msg, out);
     },
     autooff: async (sock, msg) => {
       if (!isOwner(sock, msg)) return reply(sock, msg, `❌ Owner only`);
       saveAuto({});
-      // Also stop intervals for this sock
       if (sock._autoIntervals) { sock._autoIntervals.forEach(clearInterval); sock._autoIntervals = []; }
-      await reply(sock, msg, `❌ ${B("ALL AUTO OFF")} - All real actions stopped`);
+      await reply(sock, msg, `❌ ${B("ALL AUTO OFF")} - All real actions stopped, file cleared`);
     },
+    // FIXED: autoon = turn on ALL, not just 3
     autoon: async (sock, msg) => {
       if (!isOwner(sock, msg)) return reply(sock, msg, `❌ Owner only`);
       const db = loadAuto();
-      db.autoread = true; db.autotyping = true; db.autoviewstatus = true;
+      db.autoread = true; db.autotyping = true; db.autoviewstatus = true; db.autoreact = true; db.autopresence = true; db.autostatusreact = true;
       saveAuto(db);
-      await reply(sock, msg, `✅ ${B("MAIN AUTO ON")}\nAutoread + Autotyping + AutoViewStatus - REAL`);
+      await reply(sock, msg, `✅ ${B("MAIN AUTO ON")}\nAutoread + Autotyping + AutoViewStatus + AutoReact + AutoOnline + AutoStatusReact - REAL from file`);
     },
     setautoreact: async (sock, msg, args) => {
       if (!isOwner(sock, msg)) return reply(sock, msg, `❌ Owner only`);
@@ -127,52 +168,31 @@ module.exports = {
       const text = args.join(" ");
       if (!text) return reply(sock, msg, `Usage: .setautobio MINKIRA Online | {time} | {date}\nPlaceholders: {time} {date} {uptime}`);
       const db = loadAuto(); db.autobio = true; db.autobio_value = text; saveAuto(db);
-      await reply(sock, msg, `✅ ${B("Auto bio set to:")} ${text}`);
+      try { await sock.updateProfileStatus(buildBio(text)); } catch {}
+      await reply(sock, msg, `✅ ${B("Auto bio set to:")} ${text}\nBio updated now, not in 30 mins.`);
     },
   }
 };
-
-// ===== REAL ENGINE - NO SIMULATION =====
-// FIXED: Removed global `attached` flag - it blocked 2nd, 3rd session. Now per-sock.
-const startTime = Date.now();
-function getUptime() {
-  const s = Math.floor((Date.now() - startTime) / 1000);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return `${h}h ${m}m`;
-}
-function buildBio(template) {
-  const now = new Date();
-  const time = now.toLocaleTimeString("en-NG", { timeZone: "Africa/Lagos" });
-  const date = now.toLocaleDateString("en-NG", { timeZone: "Africa/Lagos" });
-  return (template || "🤖 MINKIRA Online | {time} | {date}")
-    .replaceAll("{time}", time)
-    .replaceAll("{date}", date)
-    .replaceAll("{uptime}", getUptime());
-}
 
 function attachAuto(sock) {
   if (sock._autoAttached) return;
   sock._autoAttached = true;
   sock._autoIntervals = [];
 
-  // REAL AUTO BIO - actually calls updateProfileStatus every 30 mins with real time
   const bioInterval = setInterval(async () => {
     const db = loadAuto();
     if (!db.autobio) return;
-    try { await sock.updateProfileStatus(buildBio(db.autobio_value)); } catch {}
+    try { await sock.updateProfileStatus(buildBio(db.autobio_value)); } catch (e) { console.log('[AUTO BIO FAIL]', e.message); }
   }, 30 * 60 * 1000);
   sock._autoIntervals.push(bioInterval);
-  // Apply bio immediately on enable
   (async () => { const db = loadAuto(); if (db.autobio) { try { await sock.updateProfileStatus(buildBio(db.autobio_value)); } catch {} } })();
 
-  // REAL AUTO ONLINE - actually sends presence
   const presenceInterval = setInterval(async () => {
     const db = loadAuto();
     if (db.autopresence) { try { await sock.sendPresenceUpdate("available"); } catch {} }
   }, 25000);
   sock._autoIntervals.push(presenceInterval);
 
-  // REAL CALL HANDLING - actually rejects and blocks
   sock.ev.on("call", async (calls) => {
     const db = loadAuto();
     for (const c of calls) {
@@ -183,7 +203,6 @@ function attachAuto(sock) {
     }
   });
 
-  // REAL MESSAGE HANDLING
   sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const msg of messages) {
       try {
@@ -193,22 +212,16 @@ function attachAuto(sock) {
         const isStatus = jid === "status@broadcast";
         const sender = msg.key.participant || jid;
 
-        // REAL READ - marks message as read in WhatsApp
         if (db.autoread) { try { await sock.readMessages([msg.key]); } catch {} }
-
-        // REAL TYPING / RECORDING - shows typing in real chat
         if (!isStatus && db.autotyping) { try { await sock.sendPresenceUpdate("composing", jid); } catch {} }
         if (!isStatus && db.autorecord) { try { await sock.sendPresenceUpdate("recording", jid); } catch {} }
-
-        // REAL REACT - real reaction on real message
         if (!isStatus && db.autoreact) {
-          try { await sock.sendMessage(jid, { react: { text: db.autoreact_value || "❤️", key: msg.key } }); } catch {}
+          try { await sock.sendMessage(jid, { react: { text: db.autoreact_value || "❤️", key: msg.key } }); } catch (e) { console.log('[AUTO REACT FAIL]', e.message); }
         }
 
-        // REAL STATUS VIEW + REACT - real view, real react
         if (isStatus) {
           if (db.autoviewstatus) { try { await sock.readMessages([msg.key]); } catch {} }
-          if (db.autostatusreact) { try { await sock.sendMessage("status@broadcast", { react: { text: db.autoreact_value || "❤️", key: msg.key } }); } catch {} }
+          if (db.autostatusreact) { try { await sock.sendMessage(jid, { react: { text: db.autoreact_value || "❤️", key: msg.key } }); } catch {} }
           if (db.autoreplystatus) {
             try {
               const replyText = (db.autoreplystatus_value || "❤️ Nice status!").replaceAll("{time}", new Date().toLocaleTimeString("en-NG", { timeZone: "Africa/Lagos" }));
@@ -218,34 +231,27 @@ function attachAuto(sock) {
           continue;
         }
 
-        // REAL AUTO REPLY - replies to real text, not only hi/hello. Uses your set text + real time.
+        // FIXED AUTOREPLY - NO GUESSING TRIGGERS. If autoreply ON, reply to EVERY real text that is not a command.
         if (db.autoreply) {
-          const text = (msg.message?.conversation || msg.message?.extendedTextMessage?.text || msg.message?.imageMessage?.caption || "").toLowerCase().trim();
-          // Don't reply to commands
+          const text = (msg.message?.conversation || msg.message?.extendedTextMessage?.text || msg.message?.imageMessage?.caption || "").trim();
           if (text && !text.startsWith(".")) {
             const replyText = (db.autoreply_value || "Hello! MINKIRA is here 👋")
               .replaceAll("{time}", new Date().toLocaleTimeString("en-NG", { timeZone: "Africa/Lagos" }))
               .replaceAll("{date}", new Date().toLocaleDateString("en-NG", { timeZone: "Africa/Lagos" }))
               .replaceAll("{sender}", sender.split("@")[0]);
-            // Only auto-reply if user is asking / greeting - not to every random message, to avoid spam ban
-            const triggers = ["hi", "hello", "hey", "good morning", "good afternoon", "good evening", "how are you", "bot", "minkira", "are you there", "yo", "hello bot", "hi bot"];
-            if (triggers.some(t => text.includes(t))) {
-              await sock.sendMessage(jid, { text: replyText }, { quoted: msg });
-            }
+            await sock.sendMessage(jid, { text: replyText }, { quoted: msg });
           }
         }
 
-        // REAL AUTO STICKER - converts real image to real webp sticker
         if (db.autosticker && msg.message?.imageMessage) {
           try {
-            const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
             const stream = await downloadContentFromMessage(msg.message.imageMessage, "image");
             let buf = Buffer.from([]);
             for await (const ch of stream) buf = Buffer.concat([buf, ch]);
             const sharp = require("sharp");
             const webp = await sharp(buf).resize(512, 512, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp().toBuffer();
             await sock.sendMessage(jid, { sticker: webp }, { quoted: msg });
-          } catch {}
+          } catch (e) { console.log('[AUTO STICKER FAIL]', e.message); }
         }
       } catch {}
     }
