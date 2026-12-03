@@ -15,9 +15,9 @@ for (const file of fs.readdirSync(__dirname)) {
         allCommands[name.toLowerCase()] = fn;
       }
     }
-    console.log(`✅ Loaded Commands/${file}`);
+    console.log(`✅ Loaded plugins/${file}`);
   } catch(e) {
-    console.log(`❌ Failed Commands/${file}:`, e.message);
+    console.log(`❌ Failed plugins/${file}:`, e.message);
   }
 }
 
