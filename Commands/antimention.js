@@ -1,7 +1,8 @@
-// Commands/antimention.js - ANTI-MENTION - FIXED
+// Commands/antimention.js - ANTI-MENTION
+// Default: OFF
+// .antimention on = Enable, .antimention off = Disable
 // 1st = Delete For Everyone + Warn
-// 2nd = Delete For Everyone + Kick Instantly
-// FIX: LID admin check, FIX: Delete with correct key
+// 2nd = Delete For Everyone + Kick
 
 const fs = require("fs");
 const path = require("path");
@@ -11,10 +12,21 @@ function loadDB() {
   try {
     if (!fs.existsSync(path.dirname(DB_PATH))) fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
     if (!fs.existsSync(DB_PATH)) fs.writeFileSync(DB_PATH, "{}");
-    return JSON.parse(fs.readFileSync(DB_PATH));
+    return JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
   } catch { return {}; }
 }
 function saveDB(db) { try { fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2)); } catch {} }
+
+function getGroupState(db, groupJid) {
+  if (!db[groupJid]) db[groupJid] = { enabled: false, warns: {}, kicks: 0, deletes: 0 };
+  if (!db[groupJid].warns) db[groupJid].warns = {};
+  if (db[groupJid].enabled === undefined) db[groupJid].enabled = false;
+  return db[groupJid];
+}
+
+function cleanNum(id) {
+  return String(id || "").split("@")[0].replace(/[^0-9]/g, "").split(":")[0];
+}
 
 async function reply(sock, msg, text) {
   await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
@@ -32,23 +44,20 @@ function isStatusMention(m, msg) {
   return false;
 }
 
-// FIXED: Real delete - try 3 keys, WhatsApp needs exact participant + id
 async function deleteForEveryone(sock, groupJid, m, posterJid) {
   const id = m.key?.id;
   if (!id) return false;
-  // Method 1: Original key as WhatsApp sent it
-  try { await sock.sendMessage(groupJid, { delete: m.key }); return true; } catch (e) { console.log('[ANTI-MENTION DELETE 1 FAIL]', e.message); }
-  // Method 2: Full key with participant
-  try {
-    await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id: id, participant: posterJid } });
-    return true;
-  } catch (e) { console.log('[ANTI-MENTION DELETE 2 FAIL]', e.message); }
-  // Method 3: Without participant (for LID groups)
-  try {
-    await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id: id } });
-    return true;
-  } catch (e) { console.log('[ANTI-MENTION DELETE 3 FAIL]', e.message); }
+  try { await sock.sendMessage(groupJid, { delete: m.key }); return true; } catch {}
+  try { await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id, participant: posterJid } }); return true; } catch {}
+  try { await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, fromMe: false, id } }); return true; } catch {}
   return false;
+}
+
+function resolvePoster(msg) {
+  const p = msg.key.participant;
+  const pAlt = msg.key.participantAlt;
+  if (p && String(p).endsWith("@lid") && pAlt) return pAlt;
+  return p || msg.key.remoteJid;
 }
 
 async function handle(sock, m) {
@@ -61,73 +70,94 @@ async function handle(sock, m) {
     if (!groupJid || !groupJid.endsWith('@g.us')) return false;
     if (m.key.fromMe) return false;
 
-    const posterJid = m.key.participant || m.key.remoteJid;
+    // Check if enabled - DEFAULT OFF
+    const dbCheck = loadDB();
+    const stateCheck = dbCheck[groupJid];
+    if (!stateCheck || stateCheck.enabled !== true) return false;
+
+    const posterJid = resolvePoster(m);
+    const rawPoster = m.key.participant || posterJid;
     if (!posterJid) return false;
-    const posterNum = posterJid.split('@')[0].split(':')[0];
+    const posterNum = cleanNum(posterJid);
 
     const meta = await sock.groupMetadata(groupJid);
-    const poster = meta.participants.find(p => p.id === posterJid || p.lid === posterJid || p.pn === posterJid);
+
+    const findParticipant = (id) => meta.participants.find(p => {
+      if (!p) return false;
+      if (p.id === id) return true;
+      if (p.lid === id) return true;
+      if (p.pn === id) return true;
+      if (cleanNum(p.id) === cleanNum(id)) return true;
+      if (p.lid && cleanNum(p.lid) === cleanNum(id)) return true;
+      if (p.pn && cleanNum(p.pn) === cleanNum(id)) return true;
+      return false;
+    });
+
+    const poster = findParticipant(posterJid) || findParticipant(rawPoster) || findParticipant(m.key.participantAlt);
     if (poster?.admin) return false;
 
-    // FIXED ADMIN CHECK - Use LID + ID + PN, not just number
     const myId = sock.user?.id;
     const myLid = sock.user?.lid;
-    const bot = meta.participants.find(p =>
-      p.id === myId ||
-      p.lid === myLid ||
-      p.id === myLid ||
-      p.lid === myId ||
-      (myId && p.pn && p.pn.split('@')[0] === myId.split('@')[0].split(':')[0]) ||
-      (p.id && myId && p.id.split('@')[0].split(':')[0] === myId.split('@')[0].split(':')[0])
-    );
+    const bot = meta.participants.find(p => {
+      if (!p) return false;
+      if (myId && (p.id === myId || p.lid === myId || p.pn === myId)) return true;
+      if (myLid && (p.id === myLid || p.lid === myLid || p.pn === myLid)) return true;
+      if (myId && p.id && cleanNum(p.id) === cleanNum(myId)) return true;
+      if (myId && p.pn && cleanNum(p.pn) === cleanNum(myId)) return true;
+      return false;
+    });
     const isBotAdmin = !!(bot && (bot.admin === 'admin' || bot.admin === 'superadmin'));
     if (!isBotAdmin) {
-      await sock.sendMessage(groupJid, { text: `⚠️ @${posterNum} mentioned group in Status, but I am NOT admin. Make me admin to delete + kick.`, mentions: [posterJid] });
+      await sock.sendMessage(groupJid, { text: `Anti-Mention: @${posterNum} mentioned group in Status, but bot is not admin. Make bot admin to delete and kick.`, mentions: [posterJid] });
       return true;
     }
 
-    // REAL warn counter from FILE
+    // Load fresh DB, do NOT reload after delete - this was the bug that reset warns
     const db = loadDB();
-    if (!db[groupJid]) db[groupJid] = { warns: {}, kicks: 0, deletes: 0 };
-    if (!db[groupJid].warns) db[groupJid].warns = {};
-    const key = posterJid;
-    const warns = (db[groupJid].warns[key] || 0) + 1;
-    db[groupJid].warns[key] = warns;
+    const state = getGroupState(db, groupJid);
+
+    const warnKey = poster?.id || posterJid;
+    const warns = (state.warns[warnKey] || 0) + 1;
+    state.warns[warnKey] = warns;
+
+    // Delete first
+    const deleted = await deleteForEveryone(sock, groupJid, m, posterJid);
+    if (deleted) state.deletes = (state.deletes || 0) + 1;
+
+    // Save once, before warn/kick message
     saveDB(db);
 
-    // 1. DELETE FOR EVERYONE INSTANTLY - BEFORE warn/kick
-    const deleted = await deleteForEveryone(sock, groupJid, m, posterJid);
-    if (deleted) {
-      const d2 = loadDB();
-      if (!d2[groupJid]) d2[groupJid] = { warns: {}, kicks: 0, deletes: 0 };
-      d2[groupJid].deletes = (d2[groupJid].deletes || 0) + 1;
-      // Keep warns after reload
-      if (!d2[groupJid].warns) d2[groupJid].warns = {};
-      d2[groupJid].warns[key] = warns;
-      saveDB(d2);
-    }
-
-    // 2. 1ST TIME = DELETE + WARN
+    // 1st time = Delete + Real Warn
     if (warns === 1) {
       await sock.sendMessage(groupJid, {
-        text: `⚠️ *ANTI-MENTION - WARNING 1/1*\n\n@${posterNum} mentioned this group in his/her Status.\n\n${deleted ? '✅ Mention deleted for everyone' : '⚠️ WhatsApp blocked delete (Status system message) - but warn is real'}\n⚠️ This is your ONLY warning.\n\nNext time = You will be kicked instantly.\n\nDo NOT mention group in Status, it gets group banned.`,
+        text: `ANTI-MENTION - WARNING 1/2\n\n@${posterNum} mentioned this group in Status.\n\n${deleted ? 'Message deleted for everyone.' : 'Delete failed. WhatsApp blocked delete.'}\nThis is your first and only warning.\n\nNext mention = You will be removed from the group.\n\nDo not mention group in Status. It can cause the group to be banned.`,
         mentions: [posterJid]
       });
       return true;
     }
 
-    // 3. 2ND TIME = DELETE + KICK INSTANTLY
+    // 2nd time = Delete + Kick - Executive Kick
     let kicked = false;
-    try { await sock.groupParticipantsUpdate(groupJid, [posterJid], 'remove'); kicked = true; } catch (e) { console.log('[ANTI-MENTION KICK FAIL]', e.message); }
-    const d3 = loadDB();
-    if (d3[groupJid]) {
-      delete d3[groupJid].warns[key];
-      if (kicked) d3[groupJid].kicks = (d3[groupJid].kicks || 0) + 1;
-      saveDB(d3);
+    const kickId = poster?.id || posterJid;
+    try { await sock.groupParticipantsUpdate(groupJid, [kickId], 'remove'); kicked = true; } catch {}
+    if (!kicked && poster?.lid) {
+      try { await sock.groupParticipantsUpdate(groupJid, [poster.lid], 'remove'); kicked = true; } catch {}
+    }
+    if (!kicked && poster?.pn) {
+      try { await sock.groupParticipantsUpdate(groupJid, [poster.pn], 'remove'); kicked = true; } catch {}
     }
 
+    // Update DB after kick - reload then apply
+    const db2 = loadDB();
+    const state2 = getGroupState(db2, groupJid);
+    delete state2.warns[warnKey];
+    if (kicked) state2.kicks = (state2.kicks || 0) + 1;
+    // Keep delete count
+    if (deleted) state2.deletes = Math.max(state2.deletes || 0, state.deletes);
+    saveDB(db2);
+
     await sock.sendMessage(groupJid, {
-      text: `🚨 *ANTI-MENTION - KICKED*\n\n@${posterNum} mentioned group in Status AGAIN.\n${deleted ? '✅ Mention deleted for everyone' : '⚠️ WhatsApp blocked delete'}\n${kicked ? '✅ Kicked instantly' : '❌ Kick failed - Am I still admin?'}\n\nReason: Warned 1 time before, still repeated.`,
+      text: `ANTI-MENTION - REMOVED\n\n@${posterNum} mentioned group in Status again.\n${deleted ? 'Message deleted for everyone.' : 'Delete failed.'}\n${kicked ? 'User removed from group.' : 'Remove failed. Check if bot is still admin.'}\n\nReason: Warned 1 time before, still repeated.`,
       mentions: [posterJid]
     });
     return true;
@@ -154,7 +184,7 @@ function attachAntiMention(sock) {
       }
     }
   });
-  console.log('🚨 [MINKIRA] Anti-Mention attached - ALWAYS ON, NO TOGGLE - FIXED');
+  console.log('[MINKIRA] Anti-Mention attached - DEFAULT OFF, use .antimention on');
 }
 
 module.exports = {
@@ -162,30 +192,39 @@ module.exports = {
   category: "ANTI MENTION",
   attachAntiMention,
   handle,
-  command: async (sock, m, args, from) => {
-    if (!from.endsWith('@g.us')) return sock.sendMessage(from, { text: '❌ Use in group' });
-    const db = loadDB();
-    const s = db[from] || { warns: {}, kicks: 0, deletes: 0 };
-    const warnsList = Object.entries(s.warns || {}).map(([u, c]) => `@${u.split('@')[0]} = ${c} warn`).join('\n') || "None";
-    return sock.sendMessage(from, { text: `🚨 *ANTI-MENTION - ALWAYS ON*\n\nNo need to turn on. If member mentions group in Status:\n1st = Delete + Warn\n2nd = Delete + Kick\n\n✅ Real deletes: ${s.deletes || 0}\n✅ Real kicks: ${s.kicks || 0}\n⚠️ Current warns:\n${warnsList}` });
-  },
   commands: {
     antimention: async (sock, msg, args) => {
       const jid = msg.key.remoteJid;
-      if (!jid.endsWith("@g.us")) return reply(sock, msg, "❌ Use in group");
-      const raw = (args[0] || "").toLowerCase();
+      if (!jid.endsWith("@g.us")) return reply(sock, msg, "This command can only be used in a group.");
+      const raw = String(args?.[0] || "").toLowerCase().trim();
+      const db = loadDB();
+      const state = getGroupState(db, jid);
+
+      // Toggle
+      if (raw === "on" || raw === "enable" || raw === "1") {
+        state.enabled = true;
+        saveDB(db);
+        return reply(sock, msg, `ANTI-MENTION - ENABLED\n\n1st mention = Delete + Warn\n2nd mention = Delete + Remove\n\nStatus: ON`);
+      }
+      if (raw === "off" || raw === "disable" || raw === "0") {
+        state.enabled = false;
+        saveDB(db);
+        return reply(sock, msg, `ANTI-MENTION - DISABLED\n\nMembers can mention group in Status. No action will be taken.\n\nStatus: OFF`);
+      }
       if (raw === "reset") {
         const mentioned = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
-        const targetNum = mentioned || (args[1] ? args[1].replace(/[^0-9]/g, "") + "@s.whatsapp.net" : null);
-        if (!targetNum) return reply(sock, msg, "Usage: .antimention reset @user");
-        const db = loadDB();
-        if (db[jid]?.warns) { delete db[jid].warns[targetNum]; saveDB(db); }
-        return reply(sock, msg, `✅ Warn cleared for @${targetNum.split('@')[0]}`);
+        const target = mentioned || (args[1] ? args[1].replace(/[^0-9]/g, "") + "@s.whatsapp.net" : null);
+        if (!target) return reply(sock, msg, "Usage: .antimention reset @user");
+        // Clear warn for any key matching that number
+        for (const k of Object.keys(state.warns)) {
+          if (cleanNum(k) === cleanNum(target)) delete state.warns[k];
+        }
+        saveDB(db);
+        return reply(sock, msg, `Warn cleared for @${cleanNum(target)}`);
       }
-      const db = loadDB();
-      const s = db[jid] || { warns: {}, kicks: 0, deletes: 0 };
-      const warnsList = Object.entries(s.warns || {}).map(([u, c]) => `@${u.split('@')[0]} = ${c} warn`).join('\n') || "None";
-      return reply(sock, msg, `🚨 *ANTI-MENTION - ALWAYS ON*\n\nNo need to turn on.\n1st mention = Delete + Warn\n2nd mention = Delete + Kick\n\n✅ Real deletes: ${s.deletes || 0}\n✅ Real kicks: ${s.kicks || 0}\n⚠️ Current warns:\n${warnsList}\n\nTo clear: .antimention reset @user`);
+
+      const warnsList = Object.entries(state.warns || {}).map(([u, c]) => `@${cleanNum(u)} = ${c} warn`).join('\n') || "None";
+      return reply(sock, msg, `ANTI-MENTION - ${state.enabled ? "ON" : "OFF"}\n\nDefault: OFF\nTo enable: .antimention on\nTo disable: .antimention off\n\n1st mention = Delete + Warn\n2nd mention = Delete + Remove\n\nReal deletes: ${state.deletes || 0}\nReal removals: ${state.kicks || 0}\nCurrent warns:\n${warnsList}\n\nTo clear warn: .antimention reset @user`);
     },
   }
 };
