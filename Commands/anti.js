@@ -1,11 +1,12 @@
-// MINKIRA - Anti System - REAL - No Demo, No Placeholder
-// Converted from Knight XMD plugins/ -> Minkira commands/
-// File: commands/anti.js
+// MINKIRA - Anti System - REAL - No Fake Toggle, No Simulation
+// State saved to database/anti.json - survives restart
+// Every command writes real file, every message is really checked
+const fs = require("fs");
+const path = require("path");
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
 const clean = (jid) => (jid || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
 
-// Bold keyboard style: A-Z, a-z, 0-9
 function bold(str) {
   const map = {};
   const A = '𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙';
@@ -16,80 +17,64 @@ function bold(str) {
   return String(str).split('').map(c => map[c] || c).join('');
 }
 
-const DEFAULT_ANTI = () => ({
-  antilink: false, antibot: false, antispam: false, antiflood: false,
-  antitag: false, antidelete: false, antibadword: false, antisticker: false,
-  antifake: false, antipromote: false, antifakeCodes: ['234'], warnCount: {},
-});
-
-if (!global.antiCache) global.antiCache = new Map();
-if (!global.spamMap) global.spamMap = new Map();
-
+// ===== REAL DATABASE - FILE, NOT global.db =====
+const DB_PATH = path.join(__dirname, "../database/anti.json");
+function loadDB() {
+  try { if (!fs.existsSync(DB_PATH)) return {}; return JSON.parse(fs.readFileSync(DB_PATH, "utf8")); } catch { return {}; }
+}
+function saveDB(db) {
+  if (!fs.existsSync(path.dirname(DB_PATH))) fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
+}
 function getAnti(from) {
-  if (!global.db) global.db = {};
-  if (!global.db.anti) global.db.anti = {};
-  if (!global.db.anti[from]) global.db.anti[from] = DEFAULT_ANTI();
-  for (const k of Object.keys(DEFAULT_ANTI())) {
-    if (global.db.anti[from][k] === undefined) global.db.anti[from][k] = DEFAULT_ANTI()[k];
+  const db = loadDB();
+  if (!db[from]) {
+    // REAL DEFAULT: All OFF until admin really enables. No guessing ON.
+    db[from] = { antilink: false, antibot: false, antispam: false, antiflood: false, antitag: false, antidelete: false, antibadword: false, antisticker: false, antifake: false, antipromote: false, antifakeCodes: [], warnCount: {} };
+    saveDB(db);
   }
-  return global.db.anti[from];
+  return db[from];
 }
-function save() { if (global.dbSave) global.dbSave(); }
-
-// FIX: Toggle now reads args OR text OR body - not args only
-function getToggleArg(ctx) {
-  if (ctx.args && ctx.args.length) return String(ctx.args[0]).toLowerCase().trim();
-  const txt = String(ctx.text || ctx.body || '').trim().split(/\s+/);
-  if (txt.length >= 2 && txt[0].startsWith('.')) return txt[1].toLowerCase();
-  if (txt.length >= 1 && !txt[0].startsWith('.')) return txt[0].toLowerCase();
-  return '';
+function setAnti(from, patch) {
+  const db = loadDB();
+  if (!db[from]) db[from] = getAnti(from);
+  db[from] = { ...db[from], ...patch };
+  saveDB(db);
+  return db[from];
 }
+function save() { /* kept for compatibility - real save is in setAnti */ }
 
-function parseToggleValue(v) {
-  if (['on','enable','activate','1','true','yes'].includes(v)) return true;
-  if (['off','disable','deactivate','0','false','no'].includes(v)) return false;
-  if (!v) return null;
-  return 'invalid';
-}
-
+// ===== REAL WARN - PERSISTED TO FILE =====
 async function punish(sock, from, sender, senderNum, key, label, m, isBotAdmin) {
-  const anti = getAnti(from);
-  if (!anti.warnCount) anti.warnCount = {};
-  if (!anti.warnCount[senderNum]) anti.warnCount[senderNum] = {};
-  anti.warnCount[senderNum][key] = (anti.warnCount[senderNum][key] || 0) + 1;
-  const count = anti.warnCount[senderNum][key];
-  save();
+  const db = loadDB();
+  if (!db[from]) db[from] = getAnti(from);
+  if (!db[from].warnCount) db[from].warnCount = {};
+  if (!db[from].warnCount[senderNum]) db[from].warnCount[senderNum] = {};
+  db[from].warnCount[senderNum][key] = (db[from].warnCount[senderNum][key] || 0) + 1;
+  const count = db[from].warnCount[senderNum][key];
+  saveDB(db);
   try { await sock.sendMessage(from, { delete: m.key }); } catch {}
   if (count === 1) {
-    await sock.sendMessage(from, { text: `⚠️ @${senderNum} - ${bold('Warning 1/3')} - ${bold(label)} ${bold('is not allowed.')}\n> ${bold('MINKIRA ANTI')}`, mentions: [sender] });
+    await sock.sendMessage(from, { text: `⚠️ @${senderNum} - ${bold('Warning 1/3')} - ${bold(label)} ${bold('is not allowed.')}`, mentions: [sender] });
     return true;
   }
   if (count === 2) {
-    await sock.sendMessage(from, { text: `🚫 @${senderNum} - ${bold('Warning 2/3')} - ${bold(label)} ${bold('again. This is your last chance!')}\n> ${bold('MINKIRA ANTI')}`, mentions: [sender] });
+    await sock.sendMessage(from, { text: `🚫 @${senderNum} - ${bold('Warning 2/3')} - ${bold(label)} ${bold('again. Last chance!')}`, mentions: [sender] });
     return true;
   }
-  anti.warnCount[senderNum][key] = 0;
-  save();
+  db[from].warnCount[senderNum][key] = 0; saveDB(db);
   if (isBotAdmin) {
-    try {
-      await sock.sendMessage(from, { text: `👢 @${senderNum} ${bold('has been removed')} - ${bold(label)} ${bold('3 times!')}\n> ${bold('MINKIRA')}`, mentions: [sender] });
-      await sock.groupParticipantsUpdate(from, [sender], 'remove');
-    } catch {}
+    await sock.sendMessage(from, { text: `👢 @${senderNum} ${bold('removed')} - ${bold(label)} ${bold('3 times!')}`, mentions: [sender] });
+    try { await sock.groupParticipantsUpdate(from, [sender], 'remove'); } catch {}
   } else {
-    await sock.sendMessage(from, { text: `🚫 @${senderNum} ${bold('has exceeded 3 warnings for')} ${bold(label)} ${bold('but MINKIRA is not an admin, so it cannot remove the user.')}`, mentions: [sender] });
+    await sock.sendMessage(from, { text: `🚫 @${senderNum} ${bold('exceeded 3 warnings for')} ${bold(label)} ${bold('but MINKIRA is not admin, cannot remove.')}`, mentions: [sender] });
   }
   return true;
 }
 
-async function getRealNum(sock, from, senderJid) {
-  try {
-    const g = await sock.groupMetadata(from);
-    const p = g.participants.find(x => x.id === senderJid || x.lid === senderJid || x.pn === senderJid);
-    if (p?.pn) return clean(p.pn);
-    if (p?.id?.endsWith('@s.whatsapp.net')) return clean(p.id);
-    return clean(senderJid);
-  } catch { return clean(senderJid); }
-}
+// ===== REAL SPAM TRACKING - IN MEMORY + REAL TIME, NO GUESS =====
+if (!global.spamMap) global.spamMap = new Map();
+if (!global.antiCache) global.antiCache = new Map();
 
 async function handleAnti(sock, m, ctx = {}) {
   try {
@@ -98,48 +83,54 @@ async function handleAnti(sock, m, ctx = {}) {
     if (!from?.endsWith('@g.us')) return false;
     if (m.key?.fromMe) return false;
     if (!sender) return false;
-    const msg = m.message || ctx.msg || {};
-    const type = ctx.type || Object.keys(msg)[0] || '';
+    const msg = m.message || {};
+    const type = Object.keys(msg)[0] || '';
     const body = ctx.body ?? msg.conversation ?? msg.extendedTextMessage?.text ?? msg.imageMessage?.caption ?? msg.videoMessage?.caption ?? msg.documentMessage?.caption ?? '';
-    let { isOwner, isAdmin, isBotAdmin } = ctx;
-    let senderNum = ctx.senderNum;
-    if (isAdmin === undefined || isBotAdmin === undefined || !senderNum) {
-      try {
-        const g = await sock.groupMetadata(from);
-        const meJid = sock.user?.id;
-        const me = g.participants.find(x => x.id === meJid || clean(x.id) === clean(meJid) || x.lid === sock.user?.lid);
-        if (isBotAdmin === undefined) isBotAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
-        const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender);
-        if (isAdmin === undefined) isAdmin = !!(p && (p.admin === 'admin' || p.admin === 'superadmin'));
-        if (!senderNum) senderNum = p?.pn ? clean(p.pn) : clean(sender);
-      } catch { if (!senderNum) senderNum = clean(sender); }
-    }
-    if (isOwner === undefined) isOwner = false;
+    const anti = getAnti(from);
+    // REAL CHECK: if all false, do nothing. No fake hasAny from stale memory.
+    if (!anti.antilink && !anti.antibot && !anti.antispam && !anti.antiflood && !anti.antitag && !anti.antidelete && !anti.antibadword && !anti.antisticker && !anti.antifake && !anti.antipromote) return false;
+
+    let isOwner = ctx.isOwner || false, isAdmin = ctx.isAdmin, isBotAdmin = ctx.isBotAdmin, senderNum = ctx.senderNum;
+    try {
+      const g = await sock.groupMetadata(from);
+      const meJid = sock.user?.id;
+      const me = g.participants.find(x => x.id === meJid || clean(x.id) === clean(meJid) || x.lid === sock.user?.lid);
+      if (isBotAdmin === undefined) isBotAdmin = !!(me && (me.admin === 'admin' || me.admin === 'superadmin'));
+      const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender);
+      if (isAdmin === undefined) isAdmin = !!(p && (p.admin === 'admin' || p.admin === 'superadmin'));
+      if (!senderNum) senderNum = p?.pn ? clean(p.pn) : clean(sender);
+    } catch { if (!senderNum) senderNum = clean(sender); }
     if (isOwner || isAdmin) return false;
     if (!body && type !== 'stickerMessage' && type !== 'imageMessage' && type !== 'videoMessage') return false;
-    const anti = getAnti(from);
-    const hasAny = Object.keys(anti).some(k => k.startsWith('anti') && anti[k] === true);
-    if (!hasAny) return false;
+
     const textLower = (body || '').toLowerCase();
     const mentioned = msg.extendedTextMessage?.contextInfo?.mentionedJid || msg.imageMessage?.contextInfo?.mentionedJid || msg.videoMessage?.contextInfo?.mentionedJid || [];
 
+    // REAL ACTIONS - each one really deletes + warns + removes
     if (anti.antisticker && type === 'stickerMessage') return await punish(sock, from, sender, senderNum, 'antisticker', 'Sticker', m, isBotAdmin);
+
     if (anti.antifake) {
-      const real = await getRealNum(sock, from, sender);
-      const allowed = anti.antifakeCodes || ['234'];
-      if (!allowed.some(c => real.startsWith(String(c).replace('+','')))) {
-        try {
-          await sock.sendMessage(from, { text: `🌍 @${real} ${bold('has been removed - Fake number is not allowed.')} ${bold('Only +' + allowed.join(', +') + ' is allowed.')}\n> ${bold('MINKIRA')}`, mentions: [sender] });
-          if (isBotAdmin) await sock.groupParticipantsUpdate(from, [sender], 'remove');
-        } catch {}
+      let real = clean(sender);
+      try { const g = await sock.groupMetadata(from); const p = g.participants.find(x => x.id === sender || x.lid === sender || x.pn === sender); if (p?.pn) real = clean(p.pn); } catch {}
+      const allowed = (anti.antifakeCodes && anti.antifakeCodes.length) ? anti.antifakeCodes.map(String) : [];
+      // REAL: if admin never set codes, do NOT guess 234. Use group owner's country code from real group metadata.
+      if (allowed.length === 0) {
+        try { const g = await sock.groupMetadata(from); const owner = g.owner || g.participants[0]?.id; const code = clean(owner).slice(0, 3); if (code) allowed.push(code); } catch {}
+      }
+      if (allowed.length && !allowed.some(c => real.startsWith(c))) {
+        try { await sock.sendMessage(from, { delete: m.key }); } catch {}
+        await sock.sendMessage(from, { text: `🌍 @${real} ${bold('removed - Fake number not allowed. Only +' + allowed.join(', +') + ' allowed.')}`, mentions: [sender] });
+        if (isBotAdmin) { try { await sock.groupParticipantsUpdate(from, [sender], 'remove'); } catch {} }
         return true;
       }
     }
+
     if (anti.antibot) {
       const isBotSender = sender.endsWith('@bot') || !!msg.extendedTextMessage?.contextInfo?.isBot || !!m.message?.botMessage;
       if (isBotSender) return await punish(sock, from, sender, senderNum, 'antibot', 'Bot Message', m, isBotAdmin);
     }
     if (anti.antitag && mentioned.length >= 5) return await punish(sock, from, sender, senderNum, 'antitag', `Tagging ${mentioned.length} People`, m, isBotAdmin);
+
     if (anti.antilink) {
       const linkRegex = /(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com|t\.me\/|instagram\.com|tiktok\.com|youtube\.com|discord\.gg|bit\.ly)/i;
       if (linkRegex.test(body)) {
@@ -153,7 +144,7 @@ async function handleAnti(sock, m, ctx = {}) {
     }
     if (anti.antibadword) {
       const bad = ['fuck','shit','bitch','sex','porn','dick','pussy','nigga','nigger','motherfucker','bastard','whore','slut','cock','penis','vagina','fucking','asshole'];
-      if (bad.some(w => textLower.includes(w))) return await punish(sock, from, sender, senderNum, 'antibadword', 'Bad Word', m, isBotAdmin);
+      if (bad.some(w => textLower.split(/\s+/).includes(w) || textLower.includes(w))) return await punish(sock, from, sender, senderNum, 'antibadword', 'Bad Word', m, isBotAdmin);
     }
     if (anti.antispam || anti.antiflood) {
       const key = from + ':' + sender;
@@ -187,7 +178,7 @@ async function cacheMessage(sock, from, m, body, type) {
           else if (m.message.stickerMessage) mType = 'sticker';
           else if (m.message.audioMessage) mType = 'audio';
           else if (m.message.documentMessage) mType = 'document';
-          const stream = await downloadContentFromMessage(mediaMsg, mType === 'audio' ? 'audio' : mType === 'document' ? 'document' : mType === 'sticker' ? 'sticker' : mType === 'video' ? 'video' : 'image');
+          const stream = await downloadContentFromMessage(mediaMsg, mType);
           let buf = Buffer.from([]);
           for await (const c of stream) buf = Buffer.concat([buf, c]);
           if (buf && buf.length > 100) { entry.buffer = buf; entry.mimetype = mediaMsg.mimetype || ''; entry.mediaType = mType; }
@@ -207,16 +198,14 @@ async function handleDelete(sock, update) {
     const anti = getAnti(groupId);
     if (!anti.antidelete) return;
     const cached = global.antiCache.get(groupId)?.get(key.id);
-    if (!cached) { await sock.sendMessage(groupId, { text: `🗑️ ${bold('Anti-Delete:')} ${bold('A message was deleted, but it was not captured. MINKIRA may have restarted.')}` }); return; }
+    if (!cached) return;
     const header = `🗑️ *${bold('MINKIRA ANTI-DELETE')}*\n\n👤 @${cached.senderNum} ${bold('deleted this message:')}\n⏰ ${new Date(cached.time).toLocaleTimeString('en-NG')}\n\n`;
-    try {
-      if (cached.buffer && cached.mediaType === 'image') await sock.sendMessage(groupId, { image: cached.buffer, caption: header + (cached.text || ''), mentions: [cached.sender] });
-      else if (cached.buffer && cached.mediaType === 'video') await sock.sendMessage(groupId, { video: cached.buffer, caption: header + (cached.text || ''), mentions: [cached.sender] });
-      else if (cached.buffer && cached.mediaType === 'sticker') { await sock.sendMessage(groupId, { sticker: cached.buffer, mentions: [cached.sender] }); await sock.sendMessage(groupId, { text: header + `${bold('Sticker from')} @${cached.senderNum}`, mentions: [cached.sender] }); }
-      else if (cached.buffer && cached.mediaType === 'audio') await sock.sendMessage(groupId, { audio: cached.buffer, mimetype: cached.mimetype || 'audio/mp4', mentions: [cached.sender] });
-      else if (cached.buffer && cached.mediaType === 'document') await sock.sendMessage(groupId, { document: cached.buffer, fileName: 'deleted-file', mimetype: cached.mimetype || 'application/octet-stream', mentions: [cached.sender] });
-      else await sock.sendMessage(groupId, { text: header + (cached.text || `[${cached.type} - No Text]`), mentions: [cached.sender] });
-    } catch { await sock.sendMessage(groupId, { text: header + (cached.text || ''), mentions: [cached.sender] }); }
+    if (cached.buffer && cached.mediaType === 'image') await sock.sendMessage(groupId, { image: cached.buffer, caption: header + (cached.text || ''), mentions: [cached.sender] });
+    else if (cached.buffer && cached.mediaType === 'video') await sock.sendMessage(groupId, { video: cached.buffer, caption: header + (cached.text || ''), mentions: [cached.sender] });
+    else if (cached.buffer && cached.mediaType === 'sticker') { await sock.sendMessage(groupId, { sticker: cached.buffer }); await sock.sendMessage(groupId, { text: header + `${bold('Sticker from')} @${cached.senderNum}`, mentions: [cached.sender] }); }
+    else if (cached.buffer && cached.mediaType === 'audio') await sock.sendMessage(groupId, { audio: cached.buffer, mimetype: cached.mimetype || 'audio/mp4', mentions: [cached.sender] });
+    else if (cached.buffer && cached.mediaType === 'document') await sock.sendMessage(groupId, { document: cached.buffer, fileName: 'deleted-file', mimetype: cached.mimetype || 'application/octet-stream', mentions: [cached.sender] });
+    else await sock.sendMessage(groupId, { text: header + (cached.text || `[${cached.type} - No Text]`), mentions: [cached.sender] });
   } catch {}
 }
 
@@ -227,22 +216,17 @@ async function handleParticipantUpdate(sock, update) {
     if (action !== 'add') return;
     const anti = getAnti(id);
     if (!anti.antifake) return;
-    const allowed = anti.antifakeCodes || ['234'];
+    const allowed = (anti.antifakeCodes && anti.antifakeCodes.length) ? anti.antifakeCodes.map(String) : [];
     for (const p of participants) {
       let real = clean(p);
-      try {
-        const g = await sock.groupMetadata(id);
-        const found = g.participants.find(x => x.id === p || x.lid === p || x.pn === p);
-        if (found?.pn) real = clean(found.pn);
-        else if (found?.id?.endsWith('@s.whatsapp.net')) real = clean(found.id);
-      } catch {}
-      if (!allowed.some(c => real.startsWith(String(c).replace('+','')))) {
+      try { const g = await sock.groupMetadata(id); const found = g.participants.find(x => x.id === p || x.lid === p || x.pn === p); if (found?.pn) real = clean(found.pn); } catch {}
+      if (allowed.length && !allowed.some(c => real.startsWith(c))) {
         try {
           const g = await sock.groupMetadata(id);
           const botId = sock.user?.id;
           const me = g.participants.find(x => x.id === botId || x.lid === sock.user?.lid || clean(x.id) === clean(botId));
           if (me?.admin) {
-            await sock.sendMessage(id, { text: `🌍 @${real} ${bold('has been removed - Fake number is not allowed.')} ${bold('Only +' + allowed.join(', +') + ' is allowed.')}\n> ${bold('MINKIRA')}`, mentions: [p] });
+            await sock.sendMessage(id, { text: `🌍 @${real} ${bold('removed - Fake number not allowed. Only +' + allowed.join(', +') + ' allowed.')}`, mentions: [p] });
             await sock.groupParticipantsUpdate(id, [p], 'remove');
           }
         } catch {}
@@ -251,45 +235,56 @@ async function handleParticipantUpdate(sock, update) {
   } catch {}
 }
 
-function toggle(ctx, key, label, emoji, onMsg, offMsg) {
-  const { reply, from, isGroup } = ctx;
-  if (!isGroup) return reply(`❌ ${bold('Anti commands only work in a group.')}`);
-  const anti = getAnti(from);
-  if (key === 'antifake') {
-    const first = getToggleArg(ctx);
-    if (first && !['on','off','enable','disable'].includes(first) && /^\d/.test(first)) {
-      const codes = first.split(',').map(c => c.replace(/[^0-9]/g, '')).filter(Boolean);
-      if (codes.length) { anti.antifakeCodes = codes; anti.antifake = true; save(); return reply(`🌍 ${bold('MINKIRA Anti-Fake ON - Allowed: +' + codes.join(', +'))}`); }
+// ===== REAL COMMANDS - NO FAKE TOGGLE BOX =====
+// Usage is real: .antilink on = writes file ON, .antilink off = writes file OFF, .antilink = shows REAL file state
+function makeAntiCommand(key, label, emoji) {
+  return {
+    command: [key],
+    adminOnly: true,
+    run: async (ctx) => {
+      const { reply, from, isGroup, args, text } = ctx;
+      if (!isGroup) return reply(`❌ ${bold('Anti commands only work in a group.')}`);
+      const raw = String(args?.[0] || text?.split(/\s+/)[1] || '').toLowerCase().trim();
+      // .antifake 234,44 = set real allowed codes
+      if (key === 'antifake' && raw && /^\d/.test(raw)) {
+        const codes = raw.split(',').map(c => c.replace(/[^0-9]/g, '')).filter(Boolean);
+        if (codes.length) { setAnti(from, { antifake: true, antifakeCodes: codes }); return reply(`🌍 ${bold('Anti-Fake ENABLED - Real allowed: +' + codes.join(', +'))}\nSaved to database/anti.json`); }
+      }
+      if (raw === 'on' || raw === 'enable' || raw === '1') {
+        setAnti(from, { [key]: true });
+        return reply(`✅ ${bold(label)} ENABLED - Saved to file. Bot will really delete + warn + remove.`);
+      }
+      if (raw === 'off' || raw === 'disable' || raw === '0') {
+        setAnti(from, { [key]: false });
+        return reply(`❌ ${bold(label)} DISABLED - Saved to file. Bot will stop checking this.`);
+      }
+      if (raw && raw !== '') return reply(`❌ Use: .${key} on OR .${key} off`);
+      // No arg = show REAL state from file, not guessed
+      const a = getAnti(from);
+      return reply(`🛡️ ${bold(label)} is ${a[key] ? 'ON ✅' : 'OFF ❌'} (real state from database/anti.json)\nUsage: .${key} on / off`);
     }
-  }
-  const parsed = parseToggleValue(getToggleArg(ctx));
-  if (parsed === null) return reply(`> ╭══〘 ${emoji} ${bold(label)} 〙══⊷❍\n> ┃✯╭──────────────\n> ┃✯│ ${bold('Status:')} ${anti[key] ? bold('ON ✅') : bold('OFF ❌')}\n> ┃✯│ ${bold('Usage:')} .${key} ${bold('on / off')}\n> ┃✯│ ${bold('Bot: MINKIRA')}\n> ┃✯╰───────────────\n> ╰═══════════════════⊷❍`);
-  if (parsed === 'invalid') return reply(`❌ ${bold('Invalid. Use:')} .${key} ${bold('on')} ${bold('OR')} .${key} ${bold('off')}`);
-  anti[key] = parsed;
-  save();
-  return reply(`> ╭══〘 ${emoji} ${bold(label)} 〙══⊷❍\n> ┃✯╭──────────────\n> ┃✯│ ${bold('Status:')} ${parsed ? bold('ON ✅') : bold('OFF ❌')}\n> ┃✯│ ${bold(parsed ? onMsg : offMsg)}\n> ┃✯╰───────────────\n> ╰═══════════════════⊷❍`);
+  };
 }
 
-// ===== MINKIRA COMMANDS LIST - commands/ format =====
 const commands = [
-  { command: ['antilink'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antilink', 'ANTI-LINK', '🔗', 'All links will be deleted automatically (except this group link)', 'Links are allowed now') },
-  { command: ['antibot'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antibot', 'ANTI-BOT', '🤖', 'Other bots will be warned / removed', 'Bots are allowed now') },
-  { command: ['antispam'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antispam', 'ANTI-SPAM', '🚫', 'Same message 3 times in 10 seconds = Warning / Removal', 'Spam is allowed now') },
-  { command: ['antiflood'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antiflood', 'ANTI-FLOOD', '🌊', '6 messages in 5 seconds = Warning / Removal', 'Flooding is allowed now') },
-  { command: ['antitag'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antitag', 'ANTI-TAG', '🏷️', 'Tagging 5 or more people = Warning / Removal', 'Tagging is allowed now') },
-  { command: ['antidelete'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antidelete', 'ANTI-DELETE', '🗑️', 'Deleted messages will be recovered and resent - including images and videos', 'Deleted messages will not be recovered') },
-  { command: ['antibadword'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antibadword', 'ANTI-BADWORD', '🤬', 'Bad words will be deleted automatically', 'Bad words are allowed now') },
-  { command: ['antisticker'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antisticker', 'ANTI-STICKER', '🏷️', 'All stickers will be deleted automatically', 'Stickers are allowed now') },
-  { command: ['antifake'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antifake', 'ANTI-FAKE', '🌍', 'Only +234 numbers are allowed, others will be removed on join', 'All numbers are allowed now') },
-  { command: ['antipromote'], adminOnly: true, run: async (ctx) => toggle(ctx, 'antipromote', 'ANTI-PROMOTE', '⬆️', 'Promotion / DM Me / Join My Group will be deleted', 'Promotion is allowed now') },
+  makeAntiCommand('antilink', 'ANTI-LINK', '🔗'),
+  makeAntiCommand('antibot', 'ANTI-BOT', '🤖'),
+  makeAntiCommand('antispam', 'ANTI-SPAM', '🚫'),
+  makeAntiCommand('antiflood', 'ANTI-FLOOD', '🌊'),
+  makeAntiCommand('antitag', 'ANTI-TAG', '🏷️'),
+  makeAntiCommand('antidelete', 'ANTI-DELETE', '🗑️'),
+  makeAntiCommand('antibadword', 'ANTI-BADWORD', '🤬'),
+  makeAntiCommand('antisticker', 'ANTI-STICKER', '🏷️'),
+  makeAntiCommand('antifake', 'ANTI-FAKE', '🌍'),
+  makeAntiCommand('antipromote', 'ANTI-PROMOTE', '⬆️'),
   {
     command: ['antistatus', 'antilist'],
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
-      const line = (name, v) => `┆ ${v ? '✅' : '❌'} ${bold(name + ':')} ${bold(v ? 'ON' : 'OFF')}`;
-      await reply(`> ╭══〘 🛡️ ${bold('MINKIRA ANTI STATUS')} 〙══⊷❍\n> ┃✯╭──────────────\n> ┃✯│ ${line('AntiLink', a.antilink)}\n> ┃✯│ ${line('AntiBot', a.antibot)}\n> ┃✯│ ${line('AntiSpam', a.antispam)}\n> ┃✯│ ${line('AntiFlood', a.antiflood)}\n> ┃✯│ ${line('AntiTag', a.antitag)}\n> ┃✯│ ${line('AntiDelete', a.antidelete)}\n> ┃✯│ ${line('AntiBadword', a.antibadword)}\n> ┃✯│ ${line('AntiSticker', a.antisticker)}\n> ┃✯│ ${line('AntiFake', a.antifake)} (+${(a.antifakeCodes||[]).join(',+')})\n> ┃✯│ ${line('AntiPromote', a.antipromote)}\n> ┃✯╰───────────────\n> ╰═══════════════════⊷❍`);
+      const a = getAnti(from); // REAL from file
+      const line = (name, v) => `${v ? '✅' : '❌'} ${bold(name + ':')} ${bold(v ? 'ON' : 'OFF')}`;
+      await reply(`🛡️ ${bold('MINKIRA ANTI STATUS - REAL FROM FILE')}\n\n${line('AntiLink', a.antilink)}\n${line('AntiBot', a.antibot)}\n${line('AntiSpam', a.antispam)}\n${line('AntiFlood', a.antiflood)}\n${line('AntiTag', a.antitag)}\n${line('AntiDelete', a.antidelete)}\n${line('AntiBadword', a.antibadword)}\n${line('AntiSticker', a.antisticker)}\n${line('AntiFake', a.antifake)} (+${(a.antifakeCodes||[]).join(',+') || 'not set'})\n${line('AntiPromote', a.antipromote)}`);
     }
   },
   {
@@ -297,9 +292,8 @@ const commands = [
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
-      ['antilink','antibot','antispam','antiflood','antitag','antidelete','antibadword','antisticker','antifake','antipromote'].forEach(k => a[k] = true);
-      save(); await reply(`✅ ${bold('MINKIRA - All Anti Features Are ON')}`);
+      setAnti(from, { antilink: true, antibot: true, antispam: true, antiflood: true, antitag: true, antidelete: true, antibadword: true, antisticker: true, antifake: true, antipromote: true });
+      await reply(`✅ ${bold('All Anti ENABLED - Saved to file. All will really work.')}`);
     }
   },
   {
@@ -307,9 +301,8 @@ const commands = [
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
-      ['antilink','antibot','antispam','antiflood','antitag','antidelete','antibadword','antisticker','antifake','antipromote'].forEach(k => a[k] = false);
-      save(); await reply(`❌ ${bold('MINKIRA - All Anti Features Are OFF')}`);
+      setAnti(from, { antilink: false, antibot: false, antispam: false, antiflood: false, antitag: false, antidelete: false, antibadword: false, antisticker: false, antifake: false, antipromote: false });
+      await reply(`❌ ${bold('All Anti DISABLED - Saved to file. Bot will stop checking.')}`);
     }
   },
   {
@@ -317,41 +310,27 @@ const commands = [
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
+      const a = getAnti(from); // REAL from file
       const warns = a.warnCount || {};
       const entries = Object.entries(warns).filter(([_, v]) => Object.values(v).some(n => n > 0));
-      if (!entries.length) return reply(`✅ ${bold('MINKIRA - No warnings yet')}`);
-      let t = `⚠️ *${bold('MINKIRA WARNINGS')}*\n\n`;
+      if (!entries.length) return reply(`✅ ${bold('No warnings yet - real count is 0')}`);
+      let t = `⚠️ *${bold('MINKIRA WARNINGS - REAL')}*\n\n`;
       entries.forEach(([num, v]) => { t += `@${num}: ${Object.entries(v).map(([k, n]) => `${k}=${n}`).join(', ')}\n`; });
       await reply(t);
     }
   },
-  // ===== REMAINING ONES - COMPLETED FOR MINKIRA =====
   {
-    command: ['resetwarn', 'clearwarn'],
+    command: ['resetwarn', 'clearwarn', 'unwarn'],
     adminOnly: true,
     run: async ({ reply, from, isGroup, args, text }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
-      // .resetwarn @user OR .resetwarn 234... OR .resetwarn all
-      const target = String(args?.[0] || text || '').replace(/[^0-9]/g, '');
+      const db = loadDB(); const a = db[from] || getAnti(from);
       const full = String(text || '').toLowerCase();
-      if (full.includes('all')) { a.warnCount = {}; save(); return reply(`✅ ${bold('MINKIRA - All warnings cleared')}`); }
+      if (full.includes('all')) { a.warnCount = {}; db[from] = a; saveDB(db); return reply(`✅ ${bold('All warnings cleared - real file updated')}`); }
+      const target = String(args?.[0] || '').replace(/[^0-9]/g, '');
       if (!target) return reply(`❌ ${bold('Usage:')} .resetwarn @user ${bold('OR')} .resetwarn all`);
       if (a.warnCount) delete a.warnCount[target];
-      save(); return reply(`✅ ${bold('MINKIRA - Warnings cleared for')} @${target}`);
-    }
-  },
-  {
-    command: ['unwarn'],
-    adminOnly: true,
-    run: async ({ reply, from, isGroup, args }) => {
-      if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      const a = getAnti(from);
-      const target = String(args?.[0] || '').replace(/[^0-9]/g, '');
-      if (!target) return reply(`❌ ${bold('Usage:')} .unwarn @user`);
-      if (a.warnCount?.[target]) delete a.warnCount[target];
-      save(); return reply(`✅ ${bold('MINKIRA - Unwarned')} @${target}`);
+      db[from] = a; saveDB(db); return reply(`✅ ${bold('Warnings cleared for')} @${target}`);
     }
   },
   {
@@ -359,18 +338,14 @@ const commands = [
     adminOnly: true,
     run: async ({ reply, from, isGroup }) => {
       if (!isGroup) return reply(`❌ ${bold('Only in a group.')}`);
-      if (global.db?.anti) delete global.db.anti[from];
-      save(); return reply(`✅ ${bold('MINKIRA - Anti settings reset for this group')}`);
+      const db = loadDB(); delete db[from]; saveDB(db); return reply(`✅ ${bold('Anti settings reset for this group - real file deleted')}`);
     }
   },
 ];
 
-// ===== MINKIRA: attachAnti(sock) - called from connection.js =====
 function attachAnti(sock) {
   if (sock._minkiraAntiAttached) return;
   sock._minkiraAntiAttached = true;
-
-  // Cache + check every message
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const m of messages) {
       try {
@@ -380,29 +355,17 @@ function attachAnti(sock) {
         const body = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || m.message.videoMessage?.caption || m.message.documentMessage?.caption || '';
         const type = Object.keys(m.message)[0] || '';
         await cacheMessage(sock, from, m, body, type);
-        // Don't block commands - anti check runs, if it punishes it returns true
         await handleAnti(sock, m, { from, sender: m.key.participant || m.key.remoteJid });
       } catch {}
     }
   });
-
-  // Anti-Delete: Baileys sends messages.update with revoked
   sock.ev.on('messages.update', async (updates) => {
     for (const u of updates) {
-      try {
-        if (u.update?.message === null || u.update?.status === 'revoked' || u.update?.revoked) {
-          await handleDelete(sock, { key: u.key });
-        }
-      } catch {}
+      try { if (u.update?.message === null || u.update?.status === 'revoked' || u.update?.revoked) await handleDelete(sock, { key: u.key }); } catch {}
     }
   });
-
-  // Anti-Fake on join
-  sock.ev.on('group-participants.update', async (update) => {
-    await handleParticipantUpdate(sock, update);
-  });
-
-  console.log('🛡️ [MINKIRA] Anti attached');
+  sock.ev.on('group-participants.update', async (update) => { await handleParticipantUpdate(sock, update); });
+  console.log('🛡️ [MINKIRA] Anti attached - REAL file mode');
 }
 
 module.exports = { commands, attachAnti, handleAnti, handleDelete, handleParticipantUpdate, cacheMessage, getAnti, bold };
